@@ -1,0 +1,58 @@
+services:
+  node1:
+    build:
+      context: ./backend
+    container_name: trivia-node1
+    environment:
+      NODE_ID: node1
+      PORT: 4001
+      PEER_ID: node2
+      PEER_URL: http://node2:4002
+      ROLE: active
+      DB_PATH: /data/node1.db
+      PUBLIC_URL: http://localhost:4001
+      HEARTBEAT_INTERVAL_MS: 500
+      HEARTBEAT_TIMEOUT_MS: 1500
+    volumes:
+      - node1-data:/data
+    ports:
+      - "4001:4001"
+    restart: unless-stopped
+
+  node2:
+    build:
+      context: ./backend
+    container_name: trivia-node2
+    environment:
+      NODE_ID: node2
+      PORT: 4002
+      PEER_ID: node1
+      PEER_URL: http://node1:4001
+      ROLE: passive
+      DB_PATH: /data/node2.db
+      PUBLIC_URL: http://localhost:4002
+      HEARTBEAT_INTERVAL_MS: 500
+      HEARTBEAT_TIMEOUT_MS: 1500
+    volumes:
+      - node2-data:/data
+    ports:
+      - "4002:4002"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_NODE1_URL: http://localhost:4001
+        VITE_NODE2_URL: http://localhost:4002
+    container_name: trivia-frontend
+    ports:
+      - "8080:8080"
+    depends_on:
+      - node1
+      - node2
+    restart: unless-stopped
+
+volumes:
+  node1-data:
+  node2-data:

@@ -1,0 +1,22 @@
+{
+  "name": "trivia-distribuida-2nodos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aplicación Web de Trivia Distribuida Activo-Pasivo de 2 Nodos sin Proxy (Clean Architecture)",
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "install:all": "npm install",
+    "build": "npm run build --workspace @trivia/backend && npm run build --workspace @trivia/frontend",
+    "typecheck": "npm run typecheck --workspace @trivia/backend && npm run typecheck --workspace @trivia/frontend",
+    "dev:backend": "npm run dev --workspace @trivia/backend",
+    "dev:frontend": "npm run dev --workspace @trivia/frontend",
+    "docker:up": "docker compose up --build",
+    "docker:down": "docker compose down -v",
+    "test:domain": "node scripts/domain-test.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "chaos": "node scripts/chaos-test.mjs"
+  }
+}

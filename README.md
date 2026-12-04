@@ -1,0 +1,281 @@
+# Trivia Distribuida Activo-Pasivo · 2 Nodos sin Proxy
+
+Aplicación web de trivia distribuida con **dos nodos independientes** (activo/pasivo), replicación P2P directa, base de datos local SQLite en **modo WAL**, y un **Smart Client (React SPA)** que enruta y hace failover directamente contra los endpoints de los nodos, **sin Nginx, HAProxy ni balanceador**.
+
+Arquitectura: **Hexagonal / Clean Architecture** en backend y frontend.
+
+---
+
+## 1. Topología
+
+```
+                    ┌──────────────────────────────────────────┐
+                    │  Smart Client SPA (React + Vite)         │
+                    │  localStorage + IndexedDB outbox         │
+                    │  Ping 1.5 s · Failover directo           │
+                    └───────────────┬───────────────┬──────────┘
+                                    │ HTTP / WS     │ HTTP / WS
+                          (sin proxy, cliente elige nodo)
+                                    ▼               ▼
+                    ┌───────────────────┐   ┌───────────────────┐
+                    │ Nodo 1  :4001     │   │ Nodo 2  :4002     │
+                    │ REST + WebSocket  │◄─►│ REST + WebSocket  │
+                    │ SQLite WAL        │P2P│ SQLite WAL        │
+                    │ Event log + snaps │   │ Event log + snaps │
+                    └───────────────────┘   └───────────────────┘
+                             Heartbeat P2P cada 500 ms
+                             Timeout de líder 1.5 s
+```
+
+- **Node1** arranca como `active`; **Node2** como `passive` (configurable por `ROLE`).
+- El canal P2P es directo nodo→nodo por HTTP (`/p2p/*`), sin intermediarios.
+- El frontend se sirve con un servidor estático Node (`frontend/server.mjs`), no con Nginx.
+
+---
+
+## 2. Arquitectura limpia (capas)
+
+### Backend (`backend/src`)
+
+| Capa | Ubicación | Componentes |
+|---|---|---|
+| Dominio (0 dependencias) | `domain/` | `Quiz`, `Question`, `LiveSession`, `Player`, `Scoreboard`, `Answer`, `ScoreCalculator`, `IdempotencyGuard`, `StateReconciler` |
+| Aplicación | `application/` | `ManageQuizUseCase`, `LiveSessionUseCase`, `SubmitAnswerUseCase`, `ResumeSessionUseCase`, `ConsensusReplicationUseCase`, `SessionProjectionService`, `EventBus`, puertos |
+| Adaptadores | `adapters/` | `RestQuizController`, `RestSessionController`, `WebSocketSessionHandler`, `P2PReplicationReceiver`, `SqliteEventStore`, `SqliteQuizRepository`, `SqliteSnapshotRepository`, `HttpPeerTransport` |
+| Infraestructura | `infrastructure/` | `SqliteDatabase` (WAL), `LeaderElection`, `HeartbeatScheduler`, `container`, `config`, `main` |
+
+### Frontend (`frontend/src`)
+
+| Capa | Ubicación | Componentes |
+|---|---|---|
+| Dominio cliente | `domain/` | Modelos de `Quiz`, `Session`, `Answer`, `OutboxItem`, `ClusterInfo`, scoreboard |
+| Aplicación | `application/` | `ManageQuizClientUC`, `JoinAndAnswerUC`, `SyncOutboxUC`, `FailoverRecoveryUC`, puertos |
+| Adaptadores | `adapters/` | `HttpQuizGateway`, `WsRealtimeClient`, `IndexedDbOutboxRepo`, `BrowserLocalStateStore`, `TriviaAppController` + vistas React |
+| Infraestructura | `infrastructure/` | `config.ts`, `compositionRoot.ts` |
+
+---
+
+## 3. Requisitos implementados
+
+### Dominio
+- Agregado **Quiz** (`Quiz`, `Question`).
+- Agregado **LiveSession**: PIN, estado (`LOBBY | QUESTION | REVEAL | ENDED`), `questionEndsAt`, `Player`, `Scoreboard`, `Answer` con `eventId`, `submittedAt`, `receivedAt` y `latencyMs`.
+- **ScoreCalculator**: puntos justos por tiempo (`500 + 500·fracciónRestante`, incorrecta = 0). Usa el instante de recepción del servidor para evitar manipulación del reloj.
+- **IdempotencyGuard**: deduplicación por `eventId`.
+- **StateReconciler**: aplicación/replay determinista de eventos.
+
+### Aplicación
+- Backend: `ManageQuizUseCase`, `LiveSessionUseCase`, `SubmitAnswerUseCase`, `ResumeSessionUseCase`, `ConsensusReplicationUseCase`.
+- Frontend: `ManageQuizClientUC`, `JoinAndAnswerUC`, `SyncOutboxUC`, `FailoverRecoveryUC`.
+
+### Adaptadores
+- Backend: `RestQuizController`, `WebSocketSessionHandler`, `P2PReplicationReceiver`, repositorios SQLite y cliente P2P HTTP.
+- Frontend: controladores de UI, `HttpQuizGateway`, `WsRealtimeClient`, `IndexedDbOutboxRepo`, `BrowserLocalStateStore`.
+
+### Infraestructura
+- SQLite por nodo en **WAL** (`PRAGMA journal_mode = WAL;`), tablas de quizzes, **event log por `seq`** y **snapshots**.
+- HTTP REST + WebSocket en cada nodo.
+- Canal P2P con **heartbeat cada 500 ms** `{ nodeId, role, term, lastSeq }`.
+- **Promoción automática a líder tras 1.5 s sin latidos** y desempate determinista anti split-brain (mayor término; a igual término gana el `nodeId` menor).
+- Smart Client con persistencia `localStorage` + `IndexedDB` (`sessionId`, `matchId`, `playerId`, `lastReceivedSeq`, outbox `PENDING | ACK`).
+- **Ping/Pong cada 1.5 s** y **failover transparente** con `RESUME_SESSION(lastReceivedSeq)`.
+- `docker-compose.yml` levanta Node1 y Node2 de forma independiente.
+
+---
+
+## 4. Consenso y replicación
+
+1. Solo el líder (`active`) acepta escrituras y asigna `seq = lastSeq + 1`.
+2. Cada escritura se persiste localmente y se publica por WebSocket.
+3. El líder replica al pasivo de forma asíncrona (`POST /p2p/events`) con reintentos en cada heartbeat.
+4. El pasivo aplica eventos contiguos; si detecta un gap, se re-sincroniza.
+5. Cada nodo envía un heartbeat cada 500 ms; si un pasivo pasa 1.5 s sin latidos, se promueve (`term + 1`).
+6. En split-brain, el log del líder con mayor término es autoritativo. El nodo degradado a pasivo **fusiona sus eventos divergentes** (`POST /p2p/merge`, re-secuenciación) y luego adopta el log del líder.
+7. El cliente envía `RESUME_SESSION(sessionId, lastReceivedSeq)` al nodo nuevo y aplica los eventos que faltan; el outbox reintenta respuestas `PENDING`.
+
+---
+
+## 5. Ejecución con Docker
+
+```bash
+docker compose up --build
+```
+
+| Servicio | URL |
+|---|---|
+| Smart Client SPA | http://localhost:8080 |
+| Node1 REST/WS | http://localhost:4001 |
+| Node2 REST/WS | http://localhost:4002 |
+
+Health:
+
+```bash
+curl http://localhost:4001/health
+curl http://localhost:4002/health
+curl http://localhost:4001/api/cluster
+```
+
+Datos persistentes en los volúmenes `node1-data` y `node2-data`.
+
+---
+
+## 6. Ejecución local (sin Docker)
+
+Requisitos: Node.js 24+.
+
+```bash
+# Build
+cd backend && npm install && npm run build
+cd ../frontend && npm install && npm run build
+```
+
+Terminal 1 — Nodo 1:
+
+```powershell
+$env:NODE_ID='node1'; $env:PORT='4001'; $env:PEER_ID='node2'
+$env:PEER_URL='http://localhost:4002'; $env:ROLE='active'; $env:DB_PATH='./data/node1.db'
+node backend/dist/main.js
+```
+
+Terminal 2 — Nodo 2:
+
+```powershell
+$env:NODE_ID='node2'; $env:PORT='4002'; $env:PEER_ID='node1'
+$env:PEER_URL='http://localhost:4001'; $env:ROLE='passive'; $env:DB_PATH='./data/node2.db'
+node backend/dist/main.js
+```
+
+Terminal 3 — Frontend (dev):
+
+```bash
+cd frontend && npm run dev   # http://localhost:5173
+```
+
+o servir el build:
+
+```bash
+node frontend/server.mjs     # http://localhost:8080
+```
+
+Variables del frontend (build): `VITE_NODE1_URL`, `VITE_NODE2_URL` (por defecto `http://localhost:4001` y `http://localhost:4002`).
+
+---
+
+## 7. Pruebas
+
+### 7.1 Dominio (rápido, sin servidores)
+
+```bash
+cd backend && npm run build
+cd .. && npm run test:domain
+```
+
+Verifica scoring por tiempo, idempotencia y replay/deduplicación del `StateReconciler`.
+
+### 7.2 Smoke end-to-end
+
+Con ambos nodos levantados:
+
+```bash
+# Contra el nodo activo
+$env:BASE_URL='http://localhost:4001'; npm run smoke
+```
+
+El script crea un quiz, una sesión, une jugadores, inicia pregunta, responde, comprueba idempotencia, revela y verifica el `resume`.
+
+### 7.3 Chaos test automático (failover real)
+
+Con `docker compose up` corriendo:
+
+```bash
+npm run chaos
+```
+
+El script:
+1. Crea sesión y registra una respuesta en Node1.
+2. Espera la replicación al pasivo.
+3. Ejecuta `docker compose stop node1`.
+4. Espera la promoción de Node2 (≤ 1.5 s + margen).
+5. Ejecuta `RESUME_SESSION(lastReceivedSeq)` contra Node2 y comprueba que la respuesta sobrevivió.
+6. Reinicia Node1 y verifica que Node2 sigue siendo el líder.
+
+Para no gestionar Docker desde el script:
+
+```bash
+$env:MANAGE_DOCKER='false'; npm run chaos
+# detén node1 manualmente cuando el script lo indique
+```
+
+### 7.4 Chaos manual
+
+1. Abre http://localhost:8080 y crea un quiz / host / jugador.
+2. Inicia una pregunta y responde.
+3. `docker compose stop node1`.
+4. Observa en la pestaña **Diagnóstico**: nuevo nodo activo, `FAILOVER node1 -> node2`, log `RESUME_SESSION` y outbox en `ACK`.
+5. `docker compose start node1` y verifica que Node1 vuelve como pasivo sin perder el `lastSeq`.
+
+---
+
+## 8. API principal
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| GET | `/health` | Estado del nodo (rol, término, `lastSeq`, WAL) |
+| GET | `/api/cluster` | Estado de clúster y peer |
+| POST | `/api/quizzes` | Crear quiz (líder) |
+| GET | `/api/quizzes` | Listar quizzes |
+| GET | `/api/quizzes/:id` | Obtener quiz |
+| POST | `/api/sessions` | Crear sesión (genera PIN) |
+| POST | `/api/sessions/join` | Unirse con PIN |
+| GET | `/api/sessions/:id` | Estado proyectado |
+| GET | `/api/sessions/:id/resume?since=seq` | `RESUME_SESSION` |
+| POST | `/api/sessions/:id/start` | Iniciar/siguiente pregunta |
+| POST | `/api/sessions/:id/reveal` | Revelar respuesta |
+| POST | `/api/sessions/:id/end` | Finalizar sesión |
+| POST | `/api/sessions/:id/answers` | Enviar respuesta (idempotente) |
+| GET | `/api/sessions/:id/scoreboard` | Marcador |
+| WS | `/ws?sessionId=&since=` | Eventos en tiempo real |
+| POST | `/p2p/heartbeat` | Latido P2P |
+| POST | `/p2p/events` | Replicación de eventos |
+| POST | `/p2p/merge` | Re-secuenciar eventos divergentes |
+| GET | `/p2p/all` | Log completo (sync) |
+| GET | `/p2p/state` | Estado del peer |
+
+Las escrituras en un nodo pasivo responden `409 NOT_LEADER`; el Smart Client hace failover y reintenta.
+
+---
+
+## 9. Decisiones y límites
+
+- **Replicación asíncrona**: existe una ventana mínima de pérdida si el líder muere antes de replicar. El outbox del cliente y la reconciliación al rejoin mitigan el impacto.
+- **Anti split-brain**: gana el término mayor; a igual término, el `nodeId` lexicográficamente menor. El seguidor fusiona eventos divergentes antes de adoptar el log autoritativo.
+- **Snapshots**: cada 25 eventos globales por sesión y al finalizar; el replay parte del último snapshot.
+- **Scoring**: servidor-autoritativo (`receivedAt`), latencia cliente→servidor almacenada en la respuesta.
+- **Sin proxy**: el cliente mantiene la lista de nodos y conmuta su índice activo; no hay capa intermedia de enrutamiento.
+
+---
+
+## 10. Estructura del repositorio
+
+```
+.
+├── backend/                 # Nodo replicable (Clean Architecture)
+│   ├── src/domain/
+│   ├── src/application/
+│   ├── src/adapters/
+│   ├── src/infrastructure/
+│   └── Dockerfile
+├── frontend/                # Smart Client SPA
+│   ├── src/domain/
+│   ├── src/application/
+│   ├── src/adapters/
+│   ├── src/infrastructure/
+│   ├── server.mjs           # estático, sin Nginx
+│   └── Dockerfile
+├── scripts/
+│   ├── domain-test.mjs
+│   ├── smoke.mjs
+│   └── chaos-test.mjs
+├── docker-compose.yml
+└── README.md
+```
