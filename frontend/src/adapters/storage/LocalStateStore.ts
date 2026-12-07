@@ -6,33 +6,37 @@ import type { LocalStateStore } from '../../application/ports';
 
 const STORAGE_KEY = 'trivia.smartclient.v1';
 
-const DEFAULT_STATE: ClientLocalState = {
-  activeNodeIndex: 0,
-  lastReceivedSeq: 0,
-  player: null,
-  host: null,
-  failovers: [],
-};
+function defaultState(activeNodeIndex: number): ClientLocalState {
+  return {
+    activeNodeIndex,
+    lastReceivedSeq: 0,
+    player: null,
+    host: null,
+    failovers: [],
+  };
+}
 
 /**
  * Persistencia del Smart Client en localStorage.
  * Sobrevive a recargas y a la caída de un nodo.
  */
 export class BrowserLocalStateStore implements LocalStateStore {
+  constructor(private readonly defaultActiveNodeIndex = 0) {}
+
   load(): ClientLocalState {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return { ...DEFAULT_STATE };
+      if (!raw) return defaultState(this.defaultActiveNodeIndex);
       const parsed = JSON.parse(raw) as Partial<ClientLocalState>;
       return {
-        activeNodeIndex: parsed.activeNodeIndex ?? 0,
+        activeNodeIndex: parsed.activeNodeIndex ?? this.defaultActiveNodeIndex,
         lastReceivedSeq: parsed.lastReceivedSeq ?? 0,
         player: parsed.player ?? null,
         host: parsed.host ?? null,
         failovers: parsed.failovers ?? [],
       };
     } catch {
-      return { ...DEFAULT_STATE };
+      return defaultState(this.defaultActiveNodeIndex);
     }
   }
 
@@ -59,3 +63,4 @@ export class BrowserLocalStateStore implements LocalStateStore {
     }
   }
 }
+

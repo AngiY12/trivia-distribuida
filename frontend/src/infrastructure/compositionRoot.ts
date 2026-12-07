@@ -12,7 +12,7 @@ import { loadFrontendConfig } from './config';
 export function createTriviaController(): TriviaAppController {
   const config = loadFrontendConfig();
   const gateway = new HttpQuizGateway(config.nodes);
-  const local = new BrowserLocalStateStore();
+  const local = new BrowserLocalStateStore(config.initialNodeIndex);
   const outbox = new IndexedDbOutboxRepo();
   const realtime = new WsRealtimeClient();
 

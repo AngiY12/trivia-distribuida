@@ -22,19 +22,37 @@ cd C:\Users\USUARIO\Desktop\MICROSERVICIOS-KAHOOT
 
 ## 1. Opción A — Ejecutar con Docker (recomendado)
 
-### Paso 1. Construir y levantar los 3 servicios
+### Paso 1. Construir y levantar los 2 nodos completos
+
+Opción recomendada:
+
+```bat
+INICIAR_TODO.bat
+```
+
+O manualmente:
 
 ```powershell
-docker compose up --build
+docker compose up -d --build
 ```
 
 Esto levanta:
 
-| Servicio | URL |
-|---|---|
-| Nodo 1 (activo) | http://localhost:4001 |
-| Nodo 2 (pasivo) | http://localhost:4002 |
-| Smart Client SPA | http://localhost:8080 |
+| Contenedor | Incluye | Frontend | API/WS |
+|---|---|---|---|
+| `trivia-node1` (activo) | Backend + Frontend + SQLite WAL | http://localhost:8081 | http://localhost:4001 |
+| `trivia-node2` (pasivo) | Backend + Frontend + SQLite WAL | http://localhost:8082 | http://localhost:4002 |
+
+Cada contenedor usa la imagen construida desde el `Dockerfile` raíz y arranca
+backend + frontend con `deploy/node-entrypoint.mjs`.
+
+`INICIAR_TODO.bat` detecta la IP LAN y la publica como `JOIN_HOST` para que el QR
+del host sea accesible desde el celular. Si la IP detectada no es la correcta:
+
+```bat
+set JOIN_HOST=192.168.x.x
+INICIAR_TODO.bat
+```
 
 Espera hasta ver en la terminal algo como:
 `Nodo de trivia escuchando ... port: 4001 / 4002`.
@@ -59,8 +77,10 @@ Debes ver:
 Abre en el navegador:
 
 ```
-http://localhost:8080
+http://localhost:8081
 ```
+
+Para probar el frontend del segundo nodo: `http://localhost:8082`.
 
 ### Paso 4. Crear un quiz
 
@@ -246,15 +266,15 @@ npm run chaos
 
 ## 4. Orden resumido (TL;DR)
 
-1. `docker compose up --build`
-2. Abrir http://localhost:8080
+1. `INICIAR_TODO.bat` (o `docker compose up -d --build`)
+2. Abrir http://localhost:8081
 3. **Crear quiz** → crear pregunta → guardar.
 4. **Host** → seleccionar quiz → **Crear sesión** → anotar PIN.
 5. Ventana incógnito → **Jugar** → PIN + nombre → **Unirse**.
 6. Host → **Iniciar** → jugadores responden → **Revelar** → **Siguiente**.
 7. `docker compose stop node1` para ver el failover en **Diagnóstico**.
 8. `docker compose start node1` para reintegrar el nodo.
-9. `docker compose down` para apagar.
+9. `DETENER_TODO.bat` para apagar conservando volúmenes.
 
 ---
 
@@ -265,7 +285,7 @@ npm run chaos
 | `ExperimentalWarning: SQLite` en logs | Aviso normal de `node:sqlite` en Node 24; no es un error. |
 | `role: passive` en el nodo que esperabas activo | Es normal: gana el término mayor. Consulta `/health` en ambos nodos. |
 | Escrituras fallan con `409 NOT_LEADER` | Estás apuntando al pasivo. El Smart Client hace failover automático; también puedes usar el nodo activo. |
-| El puerto 4001/4002/8080 está ocupado | Detén el proceso anterior o cambia el mapeo en `docker-compose.yml`. |
+| El puerto 4001/4002/8081/8082 está ocupado | Detén el proceso anterior o cambia el mapeo en `docker-compose.yml`. |
 | Dos pestañas muestran el mismo jugador | Usa incógnito u otro navegador: `localStorage` es compartido por origen. |
 | El failover tarda ~1.5 s | Es el timeout configurado de heartbeat; es el comportamiento esperado. |
 | Quiero empezar de cero | `docker compose down -v` (borra volúmenes) y vuelve a `up --build`. |
@@ -282,14 +302,18 @@ npm run chaos
 | `PEER_ID` | id del nodo par |
 | `PEER_URL` | URL HTTP del nodo par (canal P2P) |
 | `ROLE` | `active` / `passive` inicial |
-| `DB_PATH` | ruta del SQLite local |
+| `FRONTEND_PORT` | puerto interno del frontend dentro del contenedor (`8080`) |
+| `DB_DIR` | directorio de datos (`/data`) |
+| `QUIZ_DB_PATH` / `GAME_DB_PATH` / `SYNC_DB_PATH` | rutas de las 3 SQLite WAL locales |
 | `HEARTBEAT_INTERVAL_MS` | 500 por defecto |
 | `HEARTBEAT_TIMEOUT_MS` | 1500 por defecto |
+| `JOIN_HOST` | IP/host LAN que se publica en `/join-info` para el QR |
 | `VITE_NODE1_URL` / `VITE_NODE2_URL` | endpoints del Smart Client (build del frontend) |
 
-| Puerto | Servicio |
+| Puerto host | Servicio |
 |---|---|
-| 4001 | Nodo 1 (REST + WebSocket + P2P) |
-| 4002 | Nodo 2 (REST + WebSocket + P2P) |
-| 8080 | Smart Client SPA (servidor estático Node) |
+| 4001 | Nodo 1: REST + WebSocket + P2P |
+| 4002 | Nodo 2: REST + WebSocket + P2P |
+| 8081 | Nodo 1: frontend estático Node (interno `8080`) |
+| 8082 | Nodo 2: frontend estático Node (interno `8080`) |
 | 5173 | Smart Client en modo `vite dev` (opcional) |

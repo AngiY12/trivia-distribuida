@@ -7,8 +7,15 @@ import { networkInterfaces } from 'node:os';
 const root = join(fileURLToPath(new URL('.', import.meta.url)), 'dist');
 const port = Number(process.env.PORT ?? 8080);
 
+/**
+ * Host/IP que se publica en /join-info para el QR.
+ * En Docker debe ser la IP LAN del host, no la IP interna del contenedor.
+ */
 function lanHost() {
-  if (process.env.JOIN_HOST) return process.env.JOIN_HOST;
+  const configured = process.env.JOIN_HOST?.trim();
+  if (configured) {
+    return configured.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  }
 
   const isVirtual = (name) =>
     /vEthernet|VirtualBox|VMware|WSL|Docker|Tailscale|Hyper-V|Loopback/i.test(name);

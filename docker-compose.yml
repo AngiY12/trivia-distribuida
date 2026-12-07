@@ -1,56 +1,64 @@
 services:
   node1:
     build:
-      context: ./backend
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VITE_INITIAL_NODE_INDEX: "0"
     container_name: trivia-node1
     environment:
       NODE_ID: node1
       PORT: 4001
+      FRONTEND_PORT: 8080
       PEER_ID: node2
       PEER_URL: http://node2:4002
       ROLE: active
-      DB_PATH: /data/node1.db
       PUBLIC_URL: http://localhost:4001
+      DB_DIR: /data
+      QUIZ_DB_PATH: /data/node1-quiz.db
+      GAME_DB_PATH: /data/node1-game.db
+      SYNC_DB_PATH: /data/node1-sync.db
       HEARTBEAT_INTERVAL_MS: 500
       HEARTBEAT_TIMEOUT_MS: 1500
+      # IP/host LAN que se publica en /join-info para el QR.
+      # INICIAR_TODO.bat la detecta; manual: JOIN_HOST=192.168.1.50 docker compose up -d --build
+      JOIN_HOST: ${JOIN_HOST:-}
     volumes:
       - node1-data:/data
     ports:
       - "4001:4001"
+      - "8081:8080"
     restart: unless-stopped
 
   node2:
     build:
-      context: ./backend
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VITE_INITIAL_NODE_INDEX: "1"
     container_name: trivia-node2
     environment:
       NODE_ID: node2
       PORT: 4002
+      FRONTEND_PORT: 8080
       PEER_ID: node1
       PEER_URL: http://node1:4001
       ROLE: passive
-      DB_PATH: /data/node2.db
       PUBLIC_URL: http://localhost:4002
+      DB_DIR: /data
+      QUIZ_DB_PATH: /data/node2-quiz.db
+      GAME_DB_PATH: /data/node2-game.db
+      SYNC_DB_PATH: /data/node2-sync.db
       HEARTBEAT_INTERVAL_MS: 500
       HEARTBEAT_TIMEOUT_MS: 1500
+      # IP/host LAN que se publica en /join-info para el QR.
+      # INICIAR_TODO.bat la detecta; manual: JOIN_HOST=192.168.1.50 docker compose up -d --build
+      JOIN_HOST: ${JOIN_HOST:-}
     volumes:
       - node2-data:/data
     ports:
       - "4002:4002"
-    restart: unless-stopped
-
-  frontend:
-    build:
-      context: ./frontend
-      args:
-        VITE_NODE1_URL: http://localhost:4001
-        VITE_NODE2_URL: http://localhost:4002
-    container_name: trivia-frontend
-    ports:
-      - "8080:8080"
-    depends_on:
-      - node1
-      - node2
+      - "8082:8080"
     restart: unless-stopped
 
 volumes:

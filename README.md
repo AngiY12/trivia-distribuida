@@ -97,15 +97,25 @@ Arquitectura: **Hexagonal / Clean Architecture** en backend y frontend.
 
 ## 5. Ejecución con Docker
 
-```bash
-docker compose up --build
+Recomendado:
+
+```bat
+INICIAR_TODO.bat
 ```
 
-| Servicio | URL |
-|---|---|
-| Smart Client SPA | http://localhost:8080 |
-| Node1 REST/WS | http://localhost:4001 |
-| Node2 REST/WS | http://localhost:4002 |
+o manualmente:
+
+```bash
+docker compose up -d --build
+```
+
+| Contenedor | Incluye | Frontend | API/WS |
+|---|---|---|---|
+| `trivia-node1` (activo) | Backend + Frontend + SQLite WAL | http://localhost:8081 | http://localhost:4001 |
+| `trivia-node2` (pasivo) | Backend + Frontend + SQLite WAL | http://localhost:8082 | http://localhost:4002 |
+
+Ambos nodos usan la misma imagen, construida desde el `Dockerfile` raíz. El
+`deploy/node-entrypoint.mjs` arranca backend y frontend dentro de cada contenedor.
 
 Health:
 
@@ -115,7 +125,16 @@ curl http://localhost:4002/health
 curl http://localhost:4001/api/cluster
 ```
 
-Datos persistentes en los volúmenes `node1-data` y `node2-data`.
+`INICIAR_TODO.bat` detecta la IP LAN del host y la inyecta como `JOIN_HOST` para que
+`/join-info` publique un QR accesible desde el celular. Si la detección no es correcta:
+
+```bat
+set JOIN_HOST=192.168.x.x
+INICIAR_TODO.bat
+```
+
+Datos persistentes en los volúmenes `node1-data` y `node2-data`; `DETENER_TODO.bat`
+los conserva. Para borrarlos: `docker compose down -v`.
 
 ---
 
@@ -197,7 +216,7 @@ El script:
 3. Ejecuta `docker compose stop node1`.
 4. Espera la promoción de Node2 (≤ 1.5 s + margen).
 5. Ejecuta `RESUME_SESSION(lastReceivedSeq)` contra Node2 y comprueba que la respuesta sobrevivió.
-6. Reinicia Node1 y verifica que Node2 sigue siendo el líder.
+6. Reinicia Node1 con `docker compose start node1` y verifica que Node2 sigue siendo el líder.
 
 Para no gestionar Docker desde el script:
 
@@ -208,7 +227,7 @@ $env:MANAGE_DOCKER='false'; npm run chaos
 
 ### 7.4 Chaos manual
 
-1. Abre http://localhost:8080 y crea un quiz / host / jugador.
+1. Abre http://localhost:8081 y crea un quiz / host / jugador.
 2. Inicia una pregunta y responde.
 3. `docker compose stop node1`.
 4. Observa en la pestaña **Diagnóstico**: nuevo nodo activo, `FAILOVER node1 -> node2`, log `RESUME_SESSION` y outbox en `ACK`.
@@ -259,23 +278,25 @@ Las escrituras en un nodo pasivo responden `409 NOT_LEADER`; el Smart Client hac
 
 ```
 .
-├── backend/                 # Nodo replicable (Clean Architecture)
-│   ├── src/domain/
-│   ├── src/application/
-│   ├── src/adapters/
-│   ├── src/infrastructure/
-│   └── Dockerfile
+├── backend/                 # Backend de cada nodo
+│   ├── src/
+│   │   ├── services/        # quiz-service, game-service, sync-service
+│   │   ├── infrastructure/  # configuración
+│   │   ├── shared/
+│   │   ├── container.ts
+│   │   └── main.ts
+│   └── package.json
 ├── frontend/                # Smart Client SPA
-│   ├── src/domain/
-│   ├── src/application/
-│   ├── src/adapters/
-│   ├── src/infrastructure/
+│   ├── src/
 │   ├── server.mjs           # estático, sin Nginx
-│   └── Dockerfile
+│   └── package.json
+├── deploy/
+│   └── node-entrypoint.mjs  # supervisor backend + frontend
 ├── scripts/
 │   ├── domain-test.mjs
 │   ├── smoke.mjs
 │   └── chaos-test.mjs
-├── docker-compose.yml
+├── Dockerfile               # imagen única de nodo completo
+├── docker-compose.yml       # node1 y node2
 └── README.md
 ```

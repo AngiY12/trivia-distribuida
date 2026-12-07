@@ -126,8 +126,19 @@ export function HostView({ controller, state, onNavigate }: Props) {
       ? 'Sala en espera'
       : `Pregunta ${questionNumber} en curso`;
 
+  const qrSection = ended
+    ? 'ENDED'
+    : phase === 'LOBBY'
+      ? 'LOBBY'
+      : phase === 'QUESTION'
+        ? `Q${Math.max(1, questionNumber)}`
+        : `R${Math.max(1, questionNumber)}`;
+  const qrParams = new URLSearchParams({ pin: host.pin });
+  if (session?.id) qrParams.set('session', session.id);
+  qrParams.set('section', qrSection);
   const portPart = window.location.port ? `:${window.location.port}` : ':8080';
-  const joinUrl = `${window.location.protocol}//${joinHost}${portPart}/?pin=${host.pin}`;
+  const joinUrl = `${window.location.protocol}//${joinHost}${portPart}/?${qrParams.toString()}`;
+  const qrKey = `${session?.id ?? host.pin}:${qrSection}`;
 
   return (
     <>
@@ -142,16 +153,19 @@ export function HostView({ controller, state, onNavigate }: Props) {
 
         <div className="qr-box">
           <QRCodeSVG
+            key={qrKey}
             value={joinUrl}
             size={200}
             level="M"
             marginSize={2}
             bgColor="#ffffff"
             fgColor="#0b1020"
-            title={`Unirse a la sala ${host.pin}`}
+            title={`Unirse a la sala ${host.pin} (${qrSection})`}
           />
         </div>
-        <p className="muted qr-caption">Escanea desde un celular en la misma red Wi-Fi</p>
+        <p className="muted qr-caption">
+          Escanea desde un celular en la misma red Wi-Fi · QR {qrSection}
+        </p>
         <p className="mono qr-url">{joinUrl}</p>
         <a className="qr-link" href={joinUrl} target="_blank" rel="noreferrer">
           Abrir enlace de unión

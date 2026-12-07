@@ -4,6 +4,13 @@ export type { NodeEndpoint };
 
 export interface FrontendConfig {
   nodes: NodeEndpoint[];
+  initialNodeIndex: number;
+}
+
+function parseInitialIndex(value: unknown, nodeCount: number): number {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed >= nodeCount) return 0;
+  return parsed;
 }
 
 export function loadFrontendConfig(): FrontendConfig {
@@ -22,5 +29,9 @@ export function loadFrontendConfig(): FrontendConfig {
       baseUrl: (import.meta.env.VITE_NODE2_URL ?? localNode(4002)).replace(/\/$/, ''),
     },
   ];
-  return { nodes };
+
+  return {
+    nodes,
+    initialNodeIndex: parseInitialIndex(import.meta.env.VITE_INITIAL_NODE_INDEX, nodes.length),
+  };
 }
