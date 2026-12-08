@@ -17,6 +17,7 @@ export class WsRealtimeClient implements RealtimeClient {
   private socket: WebSocket | null = null;
   private pingTimer: number | null = null;
   private handlers: RealtimeHandlers = {};
+  private lastSocketError: string | null = null;
 
   connect(
     baseUrl: string,
@@ -26,6 +27,7 @@ export class WsRealtimeClient implements RealtimeClient {
   ): void {
     this.disconnect();
     this.handlers = handlers;
+    this.lastSocketError = null;
 
     const wsBase = baseUrl.replace(/^http:/, 'ws:').replace(/^https:/, 'wss:');
     const query = new URLSearchParams();
@@ -36,12 +38,17 @@ export class WsRealtimeClient implements RealtimeClient {
     try {
       socket = new WebSocket(`${wsBase}/ws?${query.toString()}`);
     } catch {
-      handlers.onClose?.();
+      handlers.onClose?.({
+        code: 0,
+        reason: 'no se pudo crear el WebSocket',
+        wasClean: false,
+      });
       return;
     }
     this.socket = socket;
 
     socket.onopen = () => {
+      this.lastSocketError = null;
       handlers.onOpen?.();
       this.startPing();
     };
@@ -80,13 +87,22 @@ export class WsRealtimeClient implements RealtimeClient {
       }
     };
 
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       this.stopPing();
-      handlers.onClose?.();
+      const reason =
+        event.reason ||
+        this.lastSocketError ||
+        (event.wasClean ? 'cierre normal' : 'cierre anormal de red/WebSocket');
+      handlers.onClose?.({
+        code: event.code,
+        reason,
+        wasClean: event.wasClean,
+      });
     };
 
     socket.onerror = () => {
-      // onclose se encarga del failover.
+      this.lastSocketError = 'error de WebSocket';
+      // onclose se encarga de reconectar y evaluar el failover.
     };
   }
 

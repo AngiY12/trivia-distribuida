@@ -22,22 +22,88 @@ cd C:\Users\USUARIO\Desktop\MICROSERVICIOS-KAHOOT
 
 ## 1. Opción A — Ejecutar con Docker (recomendado)
 
-### Paso 1. Construir y levantar los 3 servicios
+### Paso 1. Construir y levantar los 2 nodos completos
+
+Opción recomendada:
+
+```bat
+INICIAR_TODO.bat
+```
+
+O manualmente:
 
 ```powershell
-docker compose up --build
+docker compose up -d --build
 ```
+
+También puedes copiar `.env.example` a `.env` para guardar IPs y URLs persistentes.
 
 Esto levanta:
 
-| Servicio | URL |
-|---|---|
-| Nodo 1 (activo) | http://localhost:4001 |
-| Nodo 2 (pasivo) | http://localhost:4002 |
-| Smart Client SPA | http://localhost:8080 |
+| Contenedor | Incluye | Frontend | API/WS |
+|---|---|---|---|
+| `trivia-node1` (activo) | Backend + Frontend + SQLite WAL | http://localhost:8081 | http://localhost:4001 |
+| `trivia-node2` (pasivo) | Backend + Frontend + SQLite WAL | http://localhost:8082 | http://localhost:4002 |
+
+Cada contenedor usa la imagen construida desde el `Dockerfile` raíz y arranca
+backend + frontend con `deploy/node-entrypoint.mjs`.
+
+`INICIAR_TODO.bat` detecta todas las IPv4 LAN reales, descarta interfaces virtuales
+(Docker/WSL/Hyper-V/vEthernet/bridges/APIPA) y, si hay varias, permite elegir la IP
+del QR. La lista se publica en `/join-info` y también puedes cambiarla en vivo desde
+el selector **IP LAN para el QR** de la vista Host.
+
+Si la detección no es correcta:
+
+```bat
+set JOIN_HOST=192.168.x.x
+set JOIN_HOSTS=192.168.x.x,192.168.y.y
+INICIAR_TODO.bat
+```
 
 Espera hasta ver en la terminal algo como:
 `Nodo de trivia escuchando ... port: 4001 / 4002`.
+
+### Paso 1b. Ejecutar en dos PCs distintas
+
+Cada PC levanta un solo nodo completo, con `PEER_URL` apuntando a la IP LAN de la
+otra máquina. No se usa proxy ni balanceador.
+
+PC 1 (`192.168.1.10`), peer en PC 2 (`192.168.1.11`):
+
+```bat
+INICIAR_TODO.bat 1 192.168.1.11
+```
+
+PC 2 (`192.168.1.11`), peer en PC 1 (`192.168.1.10`):
+
+```bat
+INICIAR_TODO.bat 2 192.168.1.10
+```
+
+Abre PC 1 en `http://192.168.1.10:8081` y PC 2 en `http://192.168.1.11:8082`.
+En **ambas PCs**, en una terminal elevada (Administrador), permite el tráfico entrante:
+
+```bat
+netsh advfirewall firewall add rule name="Trivia API" dir=in action=allow protocol=TCP localport=4001,4002
+netsh advfirewall firewall add rule name="Trivia Web" dir=in action=allow protocol=TCP localport=8081,8082
+```
+
+Verifica la ruta P2P antes de jugar:
+
+```powershell
+# En PC 1 debe responder el nodo 2
+Invoke-RestMethod http://192.168.1.11:4002/health | ConvertTo-Json
+
+# En PC 2 debe responder el nodo 1
+Invoke-RestMethod http://192.168.1.10:4001/health | ConvertTo-Json
+```
+
+El Smart Client recibe ambas URLs mediante `VITE_NODE1_URL` y `VITE_NODE2_URL`, así
+que el failover sigue siendo directo entre PCs. Consulta `/health` cada 2 s y solo
+conmuta tras 3 fallos consecutivos; el backend espera 5 s sin latidos P2P antes de
+promover al pasivo. Los motivos aparecen en **Diagnóstico → Logs** como
+`timeout de health-check`, `error de red`, `WebSocket` o `Manual`.
 
 ### Paso 2. Verificar que los nodos están sanos
 
@@ -59,8 +125,10 @@ Debes ver:
 Abre en el navegador:
 
 ```
-http://localhost:8080
+http://localhost:8081
 ```
+
+Para probar el frontend del segundo nodo: `http://localhost:8082`.
 
 ### Paso 4. Crear un quiz
 
@@ -155,7 +223,8 @@ $env:PORT='4001'
 $env:PEER_ID='node2'
 $env:PEER_URL='http://localhost:4002'
 $env:ROLE='active'
-$env:DB_PATH='./data/node1.db'
+$env:DB_DIR='./data'
+$env:QUIZ_DB_PATH='./data/node1-quiz.db'; $env:GAME_DB_PATH='./data/node1-game.db'; $env:SYNC_DB_PATH='./data/node1-sync.db'
 node backend/dist/main.js
 ```
 
@@ -167,7 +236,8 @@ $env:PORT='4002'
 $env:PEER_ID='node1'
 $env:PEER_URL='http://localhost:4001'
 $env:ROLE='passive'
-$env:DB_PATH='./data/node2.db'
+$env:DB_DIR='./data'
+$env:QUIZ_DB_PATH='./data/node2-quiz.db'; $env:GAME_DB_PATH='./data/node2-game.db'; $env:SYNC_DB_PATH='./data/node2-sync.db'
 node backend/dist/main.js
 ```
 
@@ -246,15 +316,15 @@ npm run chaos
 
 ## 4. Orden resumido (TL;DR)
 
-1. `docker compose up --build`
-2. Abrir http://localhost:8080
+1. `INICIAR_TODO.bat` (o `docker compose up -d --build`)
+2. Abrir http://localhost:8081
 3. **Crear quiz** → crear pregunta → guardar.
 4. **Host** → seleccionar quiz → **Crear sesión** → anotar PIN.
 5. Ventana incógnito → **Jugar** → PIN + nombre → **Unirse**.
 6. Host → **Iniciar** → jugadores responden → **Revelar** → **Siguiente**.
 7. `docker compose stop node1` para ver el failover en **Diagnóstico**.
 8. `docker compose start node1` para reintegrar el nodo.
-9. `docker compose down` para apagar.
+9. `DETENER_TODO.bat` para apagar conservando volúmenes.
 
 ---
 
@@ -265,9 +335,12 @@ npm run chaos
 | `ExperimentalWarning: SQLite` en logs | Aviso normal de `node:sqlite` en Node 24; no es un error. |
 | `role: passive` en el nodo que esperabas activo | Es normal: gana el término mayor. Consulta `/health` en ambos nodos. |
 | Escrituras fallan con `409 NOT_LEADER` | Estás apuntando al pasivo. El Smart Client hace failover automático; también puedes usar el nodo activo. |
-| El puerto 4001/4002/8080 está ocupado | Detén el proceso anterior o cambia el mapeo en `docker-compose.yml`. |
+| El puerto 4001/4002/8081/8082 está ocupado | Detén el proceso anterior o cambia el mapeo en `docker-compose.yml`. |
 | Dos pestañas muestran el mismo jugador | Usa incógnito u otro navegador: `localStorage` es compartido por origen. |
-| El failover tarda ~1.5 s | Es el timeout configurado de heartbeat; es el comportamiento esperado. |
+| El failover tarda ~5-10 s | Es intencional: 5 s de heartbeat P2P y 3 fallos consecutivos del Smart Client para evitar falsos positivos por latencia. |
+| El nodo conmuta aunque el proceso está vivo | Revisa `Último error de salud` en Diagnóstico; solo debe conmutar tras 3 fallos consecutivos. Si hay pérdida de paquetes real, revisa Wi-Fi/Firewall. |
+| En 2 PCs el peer no responde | Verifica `NODE1_PEER_URL`/`NODE2_PEER_URL`, que ambas PCs estén en la misma LAN y que el Firewall permita TCP 4001/4002/8081/8082. |
+| El QR usa una IP virtual de Docker/WSL/VirtualBox | Ejecuta con `INICIAR_TODO.bat` o define `JOIN_HOST`/`JOIN_HOSTS`; el selector de la vista Host también permite cambiarla. |
 | Quiero empezar de cero | `docker compose down -v` (borra volúmenes) y vuelve a `up --build`. |
 | Al reiniciar Node1 no recupera el liderazgo | Correcto: Node2 tiene término mayor y sigue como líder; Node1 queda pasivo y sincronizado. |
 
@@ -281,15 +354,27 @@ npm run chaos
 | `PORT` | `4001` / `4002` |
 | `PEER_ID` | id del nodo par |
 | `PEER_URL` | URL HTTP del nodo par (canal P2P) |
+| `NODE1_PEER_URL` / `NODE2_PEER_URL` | override por máquina del peer de cada nodo (2 PCs) |
 | `ROLE` | `active` / `passive` inicial |
-| `DB_PATH` | ruta del SQLite local |
-| `HEARTBEAT_INTERVAL_MS` | 500 por defecto |
-| `HEARTBEAT_TIMEOUT_MS` | 1500 por defecto |
+| `FRONTEND_PORT` | puerto interno del frontend dentro del contenedor (`8080`) |
+| `PUBLIC_FRONTEND_PORT` | puerto host publicado (`8081` / `8082`) que se reporta en `/join-info` |
+| `DB_DIR` | directorio de datos (`/data`) |
+| `QUIZ_DB_PATH` / `GAME_DB_PATH` / `SYNC_DB_PATH` | rutas de las 3 SQLite WAL locales |
+| `HEARTBEAT_INTERVAL_MS` | 1000 por defecto |
+| `HEARTBEAT_TIMEOUT_MS` | 5000 por defecto |
+| `PEER_TIMEOUT_MS` | 2500 por defecto; timeout de cada request P2P |
+| `JOIN_HOST` | IP/host LAN seleccionada que se publica en `/join-info` para el QR |
+| `JOIN_HOSTS` | lista de IPs LAN disponibles para el selector de QR (`/join-info`) |
 | `VITE_NODE1_URL` / `VITE_NODE2_URL` | endpoints del Smart Client (build del frontend) |
+| `VITE_HEALTH_CHECK_INTERVAL_MS` | 2000 por defecto; intervalo del health-check |
+| `VITE_HEALTH_CHECK_TIMEOUT_MS` | 2500 por defecto; timeout de cada health-check |
+| `VITE_FAILOVER_FAILURE_THRESHOLD` | 3 por defecto; fallos consecutivos antes de conmutar |
+| `VITE_REQUEST_TIMEOUT_MS` | 4000 por defecto; timeout de las peticiones normales |
 
-| Puerto | Servicio |
+| Puerto host | Servicio |
 |---|---|
-| 4001 | Nodo 1 (REST + WebSocket + P2P) |
-| 4002 | Nodo 2 (REST + WebSocket + P2P) |
-| 8080 | Smart Client SPA (servidor estático Node) |
+| 4001 | Nodo 1: REST + WebSocket + P2P |
+| 4002 | Nodo 2: REST + WebSocket + P2P |
+| 8081 | Nodo 1: frontend estático Node (interno `8080`) |
+| 8082 | Nodo 2: frontend estático Node (interno `8080`) |
 | 5173 | Smart Client en modo `vite dev` (opcional) |

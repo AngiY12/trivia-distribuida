@@ -1,0 +1,30 @@
+export interface ScoreInput {
+  isCorrect: boolean;
+  questionStartedAt: number;
+  questionEndsAt: number;
+  receivedAt: number;
+}
+
+export interface ScoreResult {
+  points: number;
+  remainingMs: number;
+  remainingFraction: number;
+}
+
+export class ScoreCalculator {
+  static readonly BASE_POINTS = 500;
+  static readonly TIME_BONUS_POINTS = 500;
+
+  static calculate(input: ScoreInput): ScoreResult {
+    if (!input.isCorrect) {
+      return { points: 0, remainingMs: 0, remainingFraction: 0 };
+    }
+    const duration = Math.max(1, input.questionEndsAt - input.questionStartedAt);
+    const remainingMs = Math.max(0, Math.min(duration, input.questionEndsAt - input.receivedAt));
+    const remainingFraction = remainingMs / duration;
+    const points = Math.round(
+      ScoreCalculator.BASE_POINTS + ScoreCalculator.TIME_BONUS_POINTS * remainingFraction,
+    );
+    return { points, remainingMs, remainingFraction };
+  }
+}

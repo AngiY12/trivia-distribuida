@@ -20,6 +20,7 @@ import type { JoinAndAnswerUC } from '../../application/usecases/JoinAndAnswerUC
 import type { SyncOutboxUC } from '../../application/usecases/SyncOutboxUC';
 import type {
   FailoverRecoveryUC,
+  ManualFailoverResult,
   RuntimeStatus,
 } from '../../application/usecases/FailoverRecoveryUC';
 import { GatewayError } from '../../application/errors';
@@ -33,6 +34,17 @@ export type PendingAction =
   | 'answer'
   | 'failover'
   | null;
+
+export interface RefreshActionResult {
+  at: number;
+  online: number;
+  total: number;
+}
+
+export interface ResetClientResult {
+  at: number;
+  sessionPreserved: boolean;
+}
 
 export interface AppState {
   ready: boolean;
@@ -148,6 +160,8 @@ export class TriviaAppController {
       onLog: (entry) => {
         this.log(`FAILOVER ${entry.from} -> ${entry.to}: ${entry.reason}`);
       },
+      onHealthWarning: (message) => this.log(message),
+      onHealthRecovered: (message) => this.log(message),
       onOutboxFlushed: (sent) => {
         this.log(`Outbox: ${sent} respuesta(s) entregada(s) tras la reconexión`);
         void this.refreshOutbox();
@@ -170,10 +184,20 @@ export class TriviaAppController {
     }
   }
 
-  async refreshAll(): Promise<void> {
+  async refreshAll(): Promise<RefreshActionResult> {
+    const nodes = await this.deps.failover.refreshCluster();
     await this.refreshQuizzes();
     await this.refreshSession();
     await this.refreshOutbox();
+    const at = this.deps.failover.getStatus().lastRefreshAt || Date.now();
+    this.log(
+      `Refresco manual: ${nodes.filter((node) => node.online).length}/${nodes.length} nodos en línea`,
+    );
+    return {
+      at,
+      online: nodes.filter((node) => node.online).length,
+      total: nodes.length,
+    };
   }
 
   async createQuiz(input: CreateQuizInput): Promise<QuizModel> {
@@ -337,36 +361,73 @@ export class TriviaAppController {
     }
   }
 
-  async forceFailover(): Promise<void> {
-    if (this.state.pendingAction !== null) return;
+  async forceFailover(): Promise<ManualFailoverResult> {
+    const at = Date.now();
+    if (this.state.pendingAction !== null) {
+      return {
+        switched: false,
+        fromNodeId: this.state.runtime.activeNodeId,
+        toNodeId: null,
+        toBaseUrl: null,
+        targetRole: 'unknown',
+        reason: 'Manual: failover solicitado desde Diagnóstico',
+        message: 'Hay otra acción en curso; espera y vuelve a intentar.',
+        at,
+      };
+    }
+
     this.set({ pendingAction: 'failover', error: null });
     try {
-      await this.deps.failover.forceFailover('Failover manual desde el panel');
-      this.connectRealtime();
-      await this.refreshSession();
+      const result = await this.deps.failover.forceManualFailover(
+        'Manual: failover solicitado desde Diagnóstico',
+      );
+
+      if (result.switched) {
+        this.connectRealtime();
+        await this.refreshSession();
+        await this.refreshOutbox();
+        this.log(result.message);
+      } else {
+        this.set({ error: result.message });
+        this.log(`Failover manual fallido: ${result.message}`);
+      }
+      return result;
     } catch (error) {
-      this.set({ error: this.message(error) });
+      const message = this.message(error);
+      this.set({ error: message });
+      this.log(`Failover manual fallido: ${message}`);
+      return {
+        switched: false,
+        fromNodeId: this.state.runtime.activeNodeId,
+        toNodeId: null,
+        toBaseUrl: null,
+        targetRole: 'unknown',
+        reason: 'Manual: failover solicitado desde Diagnóstico',
+        message,
+        at: Date.now(),
+      };
     } finally {
       this.set({ pendingAction: null });
     }
   }
 
-  async resetClient(): Promise<void> {
+  async resetClient(): Promise<ResetClientResult> {
     this.disconnectRealtime();
-    this.deps.local.reset();
-    await this.deps.outbox.clear();
-    this.deps.gateway.setActiveNodeIndex(0);
-    this.set({
-      player: null,
-      host: null,
-      session: null,
-      scoreboard: [],
-      outbox: [],
-      lastAnswer: null,
-      questionDeadlineLocal: null,
-      questionDurationMs: null,
-      logs: ['Cliente reiniciado'],
-    });
+    this.deps.failover.restart();
+    await this.refreshSession();
+    this.connectRealtime();
+    await this.refreshOutbox();
+
+    const local = this.deps.local.load();
+    const sessionPreserved = Boolean(local.player || local.host);
+    this.set({ error: null });
+    const at = Date.now();
+    this.log(
+      sessionPreserved
+        ? 'Cliente reiniciado: enlace reabierto y partida/puntajes conservados'
+        : 'Cliente reiniciado: enlace reabierto sin sesión activa',
+    );
+    return { at, sessionPreserved };
   }
 
   clearError(): void {
@@ -409,8 +470,10 @@ export class TriviaAppController {
       return await action();
     } catch (error) {
       if (error instanceof GatewayError && error.code === 'NOT_LEADER') {
-        this.log('Nodo pasivo detectado; ejecutando failover...');
-        await this.deps.failover.forceFailover('NOT_LEADER');
+        this.log('Escritura rechazada por nodo pasivo (NOT_LEADER); ejecutando failover...');
+        await this.deps.failover.forceFailover(
+          'NOT_LEADER: escritura rechazada por nodo pasivo',
+        );
         this.connectRealtime();
         return action();
       }
@@ -543,11 +606,18 @@ export class TriviaAppController {
       onOpen: () => {
         this.wsReconnectAttempt = 0;
         this.set({ wsConnected: true });
+        this.deps.failover.noteRealtimeRecovered();
         this.log(`WebSocket conectado a ${this.deps.gateway.getActiveNodeId()}`);
       },
-      onClose: () => {
+      onClose: (info) => {
+        const detail = info
+          ? `${info.reason}${info.code ? `, código ${info.code}` : ''}`
+          : 'sin detalle';
+        this.deps.failover.noteRealtimeFailure(detail);
         this.set({ wsConnected: false });
-        this.log('WebSocket desconectado');
+        this.log(
+          `WebSocket desconectado (${detail}); se valida el health-check antes de conmutar`,
+        );
         this.scheduleRealtimeReconnect();
         void this.deps.failover.pingAndRecover();
       },

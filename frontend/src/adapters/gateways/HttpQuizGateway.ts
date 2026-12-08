@@ -18,11 +18,23 @@ interface RequestOptions {
   timeoutMs?: number;
 }
 
+export interface HttpQuizGatewayOptions {
+  requestTimeoutMs?: number;
+  healthTimeoutMs?: number;
+}
+
 export class HttpQuizGateway implements QuizGateway {
   private activeIndex = 0;
+  private readonly requestTimeoutMs: number;
+  private readonly healthTimeoutMs: number;
 
-  constructor(private readonly nodes: NodeEndpoint[]) {
+  constructor(
+    private readonly nodes: NodeEndpoint[],
+    options: HttpQuizGatewayOptions = {},
+  ) {
     if (nodes.length === 0) throw new Error('Se requiere al menos un nodo');
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 4000;
+    this.healthTimeoutMs = options.healthTimeoutMs ?? 2500;
   }
 
   listQuizzes(): Promise<QuizModel[]> {
@@ -107,7 +119,11 @@ export class HttpQuizGateway implements QuizGateway {
   }
 
   healthAt(index: number): Promise<ClusterInfo> {
-    return this.request<ClusterInfo>('/health', { method: 'GET' }, { index, timeoutMs: 1200 });
+    return this.request<ClusterInfo>(
+      '/health',
+      { method: 'GET' },
+      { index, timeoutMs: this.healthTimeoutMs },
+    );
   }
 
   getActiveNodeIndex(): number {
@@ -155,7 +171,7 @@ export class HttpQuizGateway implements QuizGateway {
           'content-type': 'application/json',
           ...(init.headers ?? {}),
         },
-        signal: AbortSignal.timeout(options.timeoutMs ?? 4000),
+        signal: AbortSignal.timeout(options.timeoutMs ?? this.requestTimeoutMs),
       });
     } catch (error) {
       const code = error instanceof DOMException && error.name === 'TimeoutError'

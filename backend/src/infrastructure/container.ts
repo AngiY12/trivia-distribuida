@@ -1,220 +1,189 @@
 import { createServer, type Server } from 'node:http';
 import express, { type Express } from 'express';
 import cors from 'cors';
-import { Quiz } from '../domain/quiz/Quiz';
-import type {
-  QuizCreatedPayload,
-  SessionCreatedPayload,
-} from '../domain/events/DomainEvent';
-import { IdempotencyGuard } from '../domain/services/IdempotencyGuard';
-import { EventBus } from '../application/services/EventBus';
-import { SessionProjectionService } from '../application/services/SessionProjectionService';
-import { ConsensusReplicationUseCase } from '../application/usecases/ConsensusReplicationUseCase';
-import { ManageQuizUseCase } from '../application/usecases/ManageQuizUseCase';
-import { LiveSessionUseCase } from '../application/usecases/LiveSessionUseCase';
-import { SubmitAnswerUseCase } from '../application/usecases/SubmitAnswerUseCase';
-import { ResumeSessionUseCase } from '../application/usecases/ResumeSessionUseCase';
-import type { Logger } from '../application/ports/Logger';
-import type { EventStore } from '../application/ports/EventStore';
-import { SqliteDatabase } from './db/SqliteDatabase';
-import { SqliteEventStore } from '../adapters/outbound/SqliteEventStore';
-import { SqliteQuizRepository } from '../adapters/outbound/SqliteQuizRepository';
-import { SqliteSnapshotRepository } from '../adapters/outbound/SqliteSnapshotRepository';
-import { HttpPeerTransport } from '../adapters/outbound/HttpPeerTransport';
-import { RestQuizController } from '../adapters/inbound/RestQuizController';
-import { RestSessionController } from '../adapters/inbound/RestSessionController';
-import { RestClusterController } from '../adapters/inbound/RestClusterController';
-import { P2PReplicationReceiver } from '../adapters/inbound/P2PReplicationReceiver';
-import { WebSocketSessionHandler } from '../adapters/inbound/WebSocketSessionHandler';
-import { createErrorHandler } from '../adapters/inbound/http';
-import { LeaderElection } from './cluster/LeaderElection';
-import { HeartbeatScheduler } from './p2p/HeartbeatScheduler';
-import { QuestionAutoAdvanceScheduler } from './scheduler/QuestionAutoAdvanceScheduler';
-import { ConsoleLogger } from './logging/ConsoleLogger';
-import { SystemClock } from './clock/SystemClock';
+import type { Logger } from '../shared/logging/Logger';
+import { ConsoleLogger } from '../shared/logging/ConsoleLogger';
+import { SystemClock } from '../shared/clock/SystemClock';
+import { SqliteDatabase } from '../shared/database/SqliteDatabase';
+import { VirtualMessageQueue } from '../shared/message-queue/VirtualMessageQueue';
+import { createErrorHandler } from '../shared/http';
 import { loadConfig, type NodeConfig } from './config/config';
-import { seedDefaultQuiz } from './seed/seedDefaultQuiz';
-
-function rebuildReadModels(
-  store: EventStore,
-  quizzes: SqliteQuizRepository,
-  projection: SessionProjectionService,
-  logger: Logger,
-): void {
-  for (const event of store.all()) {
-    if (event.type === 'QUIZ_CREATED') {
-      const payload = event.payload as unknown as QuizCreatedPayload;
-      quizzes.save(Quiz.fromJSON(payload.quiz));
-    } else if (event.type === 'SESSION_CREATED') {
-      const payload = event.payload as unknown as SessionCreatedPayload;
-      quizzes.save(Quiz.fromJSON(payload.quiz));
-    }
-  }
-  projection.rebuild();
-  logger.info('Read models reconstruidos desde el log', {
-    events: store.count(),
-    sessions: projection.list().length,
-  });
-}
+import {
+  createSyncService,
+  type SyncModule,
+} from '../services/sync-service/createSyncService';
+import type { SyncConfig } from '../services/sync-service/SyncConfig';
+import {
+  createQuizService,
+  type QuizModule,
+} from '../services/quiz-service/createQuizService';
+import {
+  createGameService,
+  type GameModule,
+} from '../services/game-service/createGameService';
+import type { WebSocketSessionHandler } from '../services/game-service/adapters/WebSocketSessionHandler';
 
 export interface ApplicationContext {
   config: NodeConfig;
   logger: Logger;
-  database: SqliteDatabase;
-  eventStore: SqliteEventStore;
-  quizRepository: SqliteQuizRepository;
-  snapshotRepository: SqliteSnapshotRepository;
-  projection: SessionProjectionService;
-  election: LeaderElection;
-  peer: HttpPeerTransport;
-  consensus: ConsensusReplicationUseCase;
-  manageQuiz: ManageQuizUseCase;
-  liveSession: LiveSessionUseCase;
-  submitAnswer: SubmitAnswerUseCase;
-  resumeSession: ResumeSessionUseCase;
-  scheduler: HeartbeatScheduler;
-  autoAdvance: QuestionAutoAdvanceScheduler;
+  queue: VirtualMessageQueue;
+  databases: {
+    sync: SqliteDatabase;
+    quiz: SqliteDatabase;
+    game: SqliteDatabase;
+  };
+  syncModule: SyncModule;
+  quizModule: QuizModule;
+  gameModule: GameModule;
   app: Express;
   server: Server;
   wsHandler: WebSocketSessionHandler;
-  start(): void;
+  start(): Promise<void>;
   stop(): Promise<void>;
 }
 
+/**
+ * Wiring de un nodo completo.
+ *
+ * Cada nodo contiene su propio frontend (contenedor aparte), su backend y
+ * tres bases SQLite WAL independientes: sync-log, quiz y game.
+ * Los servicios lógicos solo se comunican por la cola virtual en memoria.
+ */
 export function buildApplication(config: NodeConfig = loadConfig()): ApplicationContext {
   const logger = new ConsoleLogger(config.nodeId);
   const clock = new SystemClock();
-  const database = new SqliteDatabase(config.dbPath);
-  const eventStore = new SqliteEventStore(database);
-  const quizRepository = new SqliteQuizRepository(database);
-  const snapshotRepository = new SqliteSnapshotRepository(database);
-  const projection = new SessionProjectionService(eventStore, snapshotRepository);
-  const bus = new EventBus();
-  const election = new LeaderElection(
-    config.nodeId,
-    config.initialRole,
-    () => clock.now(),
-    config.heartbeatTimeoutMs,
-  );
-  const peer = new HttpPeerTransport(config.peerUrl);
-  const consensus = new ConsensusReplicationUseCase(
-    config.nodeId,
-    eventStore,
-    peer,
-    bus,
-    election,
-    projection,
-    quizRepository,
+  const queue = new VirtualMessageQueue((error, topic) => {
+    logger.error('Error no controlado en la cola virtual', {
+      topic,
+      error: String(error),
+    });
+  });
+
+  const syncDatabase = new SqliteDatabase(config.syncDbPath);
+  const quizDatabase = new SqliteDatabase(config.quizDbPath);
+  const gameDatabase = new SqliteDatabase(config.gameDbPath);
+
+  const syncConfig: SyncConfig = {
+    nodeId: config.nodeId,
+    peerId: config.peerId,
+    peerUrl: config.peerUrl,
+    initialRole: config.initialRole,
+    heartbeatIntervalMs: config.heartbeatIntervalMs,
+    heartbeatTimeoutMs: config.heartbeatTimeoutMs,
+    peerTimeoutMs: config.peerTimeoutMs,
+  };
+
+  const syncModule = createSyncService({
+    config: syncConfig,
+    database: syncDatabase,
     clock,
     logger,
-  );
-  const idempotency = new IdempotencyGuard();
+    queue,
+  });
 
-  rebuildReadModels(eventStore, quizRepository, projection, logger);
-  seedDefaultQuiz(quizRepository, logger);
-  idempotency.seed(eventStore.all().map((event) => event.eventId));
-
-  const manageQuiz = new ManageQuizUseCase(quizRepository, consensus, clock);
-  const liveSession = new LiveSessionUseCase(quizRepository, consensus, projection, clock);
-  const submitAnswer = new SubmitAnswerUseCase(
-    consensus,
-    projection,
-    eventStore,
+  const quizModule = createQuizService({
+    database: quizDatabase,
+    queue,
     clock,
-    idempotency,
-  );
-  const resumeSession = new ResumeSessionUseCase(eventStore, projection, election);
+    logger,
+  });
+
+  const gameModule = createGameService({
+    database: gameDatabase,
+    queue,
+    clock,
+    logger,
+  });
 
   const app = express();
   app.use(cors());
   app.use(express.json({ limit: '4mb' }));
 
-  const quizController = new RestQuizController(manageQuiz);
-  const sessionController = new RestSessionController(
-    liveSession,
-    submitAnswer,
-    resumeSession,
-    projection,
-  );
-  const clusterController = new RestClusterController(config, election, eventStore, database);
-  const p2pReceiver = new P2PReplicationReceiver(election, consensus, eventStore, logger);
-
-  app.use('/api/quizzes', quizController.router());
-  app.use('/api/sessions', sessionController.router());
-  app.use('/api', clusterController.router());
-  app.use('/', clusterController.router());
-  app.use('/p2p', p2pReceiver.router());
+  app.use('/api/quizzes', quizModule.controller.router());
+  app.use('/api/sessions', gameModule.controller.router());
+  app.use('/api', syncModule.clusterController.router());
+  app.use('/', syncModule.clusterController.router());
+  app.use('/p2p', syncModule.p2pReceiver.router());
   app.use(createErrorHandler(logger));
 
   const server = createServer(app);
-  const wsHandler = new WebSocketSessionHandler(
-    server,
-    eventStore,
-    projection,
-    bus,
-    election,
-    logger,
-  );
+  const wsHandler = gameModule.createWebSocketHandler(server);
   wsHandler.start();
 
-  const scheduler = new HeartbeatScheduler(
-    election,
-    peer,
-    consensus,
-    eventStore,
-    logger,
-    config.heartbeatIntervalMs,
-  );
-  const autoAdvance = new QuestionAutoAdvanceScheduler(liveSession, election, logger);
+  let started = false;
 
-  const start = (): void => {
-    server.listen(config.port, config.host, () => {
-      logger.info('Nodo de trivia escuchando', {
-        host: config.host,
-        port: config.port,
-        role: election.role(),
-        term: election.term(),
-        peerUrl: config.peerUrl,
-        dbPath: config.dbPath,
-        journalMode: database.journalMode,
-      });
-      scheduler.start();
-      autoAdvance.start();
-      if (!election.isLeader()) {
-        setTimeout(() => void consensus.syncWithPeer(), 600);
-      }
+  const start = async (): Promise<void> => {
+    if (started) return;
+    started = true;
+
+    await quizModule.initialize();
+    await gameModule.initialize();
+
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error): void => {
+        server.off('listening', onListening);
+        reject(error);
+      };
+      const onListening = (): void => {
+        server.off('error', onError);
+        resolve();
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(config.port, config.host);
     });
+
+    logger.info('Nodo de trivia escuchando', {
+      host: config.host,
+      port: config.port,
+      role: syncModule.election.role(),
+      term: syncModule.election.term(),
+      peerUrl: config.peerUrl,
+      databases: {
+        quiz: config.quizDbPath,
+        game: config.gameDbPath,
+        sync: config.syncDbPath,
+      },
+      journalMode: syncDatabase.journalMode,
+    });
+
+    syncModule.scheduler.start();
+    gameModule.scheduler.start();
+
+    if (!syncModule.election.isLeader()) {
+      setTimeout(() => void syncModule.syncService.syncWithPeer(), 600);
+    }
   };
 
   const stop = async (): Promise<void> => {
-    autoAdvance.stop();
-    scheduler.stop();
+    gameModule.scheduler.stop();
+    syncModule.scheduler.stop();
     wsHandler.close();
+    queue.close();
+
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
       server.closeAllConnections?.();
     });
-    database.close();
+
+    syncDatabase.close();
+    quizDatabase.close();
+    gameDatabase.close();
     logger.info('Nodo detenido');
   };
 
   return {
     config,
     logger,
-    database,
-    eventStore,
-    quizRepository,
-    snapshotRepository,
-    projection,
-    election,
-    peer,
-    consensus,
-    manageQuiz,
-    liveSession,
-    submitAnswer,
-    resumeSession,
-    scheduler,
-    autoAdvance,
+    queue,
+    databases: {
+      sync: syncDatabase,
+      quiz: quizDatabase,
+      game: gameDatabase,
+    },
+    syncModule,
+    quizModule,
+    gameModule,
     app,
     server,
     wsHandler,

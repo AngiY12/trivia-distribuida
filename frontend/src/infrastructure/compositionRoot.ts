@@ -11,8 +11,11 @@ import { loadFrontendConfig } from './config';
 
 export function createTriviaController(): TriviaAppController {
   const config = loadFrontendConfig();
-  const gateway = new HttpQuizGateway(config.nodes);
-  const local = new BrowserLocalStateStore();
+  const gateway = new HttpQuizGateway(config.nodes, {
+    requestTimeoutMs: config.requestTimeoutMs,
+    healthTimeoutMs: config.healthCheckTimeoutMs,
+  });
+  const local = new BrowserLocalStateStore(config.initialNodeIndex);
   const outbox = new IndexedDbOutboxRepo();
   const realtime = new WsRealtimeClient();
 
@@ -22,7 +25,10 @@ export function createTriviaController(): TriviaAppController {
   const manageQuiz = new ManageQuizClientUC(gateway);
   const joinAndAnswer = new JoinAndAnswerUC(gateway, outbox, local);
   const syncOutbox = new SyncOutboxUC(gateway, outbox);
-  const failover = new FailoverRecoveryUC(gateway, local, syncOutbox);
+  const failover = new FailoverRecoveryUC(gateway, local, syncOutbox, {
+    checkIntervalMs: config.healthCheckIntervalMs,
+    failureThreshold: config.failoverFailureThreshold,
+  });
 
   return new TriviaAppController({
     gateway,

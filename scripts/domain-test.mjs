@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { ScoreCalculator } = require('../backend/dist/domain/services/ScoreCalculator.js');
-const { IdempotencyGuard } = require('../backend/dist/domain/services/IdempotencyGuard.js');
-const { StateReconciler } = require('../backend/dist/domain/services/StateReconciler.js');
+const { ScoreCalculator } = require('../backend/dist/services/game-service/domain/ScoreCalculator.js');
+const { IdempotencyGuard } = require('../backend/dist/services/game-service/domain/IdempotencyGuard.js');
+const { StateReconciler } = require('../backend/dist/services/game-service/domain/StateReconciler.js');
 
 function section(name) {
   console.log(`\n[${name}]`);
@@ -140,3 +140,4 @@ function main() {
 }
 
 main();
+
