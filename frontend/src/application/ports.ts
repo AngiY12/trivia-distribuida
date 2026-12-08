@@ -84,9 +84,15 @@ export interface RealtimePong {
   term: number;
 }
 
+export interface RealtimeCloseInfo {
+  code: number;
+  reason: string;
+  wasClean: boolean;
+}
+
 export interface RealtimeHandlers {
   onOpen?: () => void;
-  onClose?: () => void;
+  onClose?: (info?: RealtimeCloseInfo) => void;
   onHello?: (hello: RealtimeHello) => void;
   onSnapshot?: (state: SessionModel, lastSeq: number, serverTime?: number) => void;
   onEvents?: (events: DomainEventModel[]) => void;

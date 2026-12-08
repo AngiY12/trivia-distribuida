@@ -9,7 +9,7 @@ export class HttpPeerTransport implements PeerTransport {
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
 
-  constructor(baseUrl: string, timeoutMs = 1200) {
+  constructor(baseUrl: string, timeoutMs = 2500) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.timeoutMs = timeoutMs;
   }

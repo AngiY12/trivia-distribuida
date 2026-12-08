@@ -38,17 +38,15 @@ export class RestClusterController {
       journalMode: this.database.journalMode,
       uptimeMs: Date.now() - this.startedAt,
       peerId: this.config.peerId,
+      peerUrl: this.config.peerUrl,
+      peerState: this.election.lastPeerState(),
       msSincePeerHeartbeat: this.election.msSincePeerHeartbeat(),
+      events: this.store.count(),
       now: Date.now(),
     };
   }
 
   cluster(): Record<string, unknown> {
-    return {
-      ...this.health(),
-      peerUrl: this.config.peerUrl,
-      peerState: this.election.lastPeerState(),
-      events: this.store.count(),
-    };
+    return { ...this.health() };
   }
 }

@@ -7,4 +7,5 @@ export interface SyncConfig {
   initialRole: ClusterRoleDto;
   heartbeatIntervalMs: number;
   heartbeatTimeoutMs: number;
+  peerTimeoutMs: number;
 }

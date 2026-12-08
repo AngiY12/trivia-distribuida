@@ -5,24 +5,37 @@ services:
       dockerfile: Dockerfile
       args:
         VITE_INITIAL_NODE_INDEX: "0"
+        VITE_NODE1_URL: ${VITE_NODE1_URL:-}
+        VITE_NODE2_URL: ${VITE_NODE2_URL:-}
+        VITE_REQUEST_TIMEOUT_MS: ${VITE_REQUEST_TIMEOUT_MS:-}
+        VITE_HEALTH_CHECK_INTERVAL_MS: ${VITE_HEALTH_CHECK_INTERVAL_MS:-}
+        VITE_HEALTH_CHECK_TIMEOUT_MS: ${VITE_HEALTH_CHECK_TIMEOUT_MS:-}
+        VITE_FAILOVER_FAILURE_THRESHOLD: ${VITE_FAILOVER_FAILURE_THRESHOLD:-}
     container_name: trivia-node1
     environment:
       NODE_ID: node1
       PORT: 4001
       FRONTEND_PORT: 8080
+      PUBLIC_FRONTEND_PORT: 8081
       PEER_ID: node2
-      PEER_URL: http://node2:4002
+      # En una sola PC el peer es el otro contenedor. En 2 PCs:
+      # NODE1_PEER_URL=http://IP_PC2:4002 (ver INICIAR_TODO.bat 1 <IP_PC2>).
+      PEER_URL: ${NODE1_PEER_URL:-http://node2:4002}
       ROLE: active
       PUBLIC_URL: http://localhost:4001
       DB_DIR: /data
       QUIZ_DB_PATH: /data/node1-quiz.db
       GAME_DB_PATH: /data/node1-game.db
       SYNC_DB_PATH: /data/node1-sync.db
-      HEARTBEAT_INTERVAL_MS: 500
-      HEARTBEAT_TIMEOUT_MS: 1500
+      # Tolerancia P2P para LAN/Wi-Fi: si la red tiene un pico, no se promueve
+      # el pasivo hasta acumular ~5 s sin latidos exitosos.
+      HEARTBEAT_INTERVAL_MS: ${HEARTBEAT_INTERVAL_MS:-1000}
+      HEARTBEAT_TIMEOUT_MS: ${HEARTBEAT_TIMEOUT_MS:-5000}
+      PEER_TIMEOUT_MS: ${PEER_TIMEOUT_MS:-2500}
       # IP/host LAN que se publica en /join-info para el QR.
-      # INICIAR_TODO.bat la detecta; manual: JOIN_HOST=192.168.1.50 docker compose up -d --build
+      # INICIAR_TODO.bat las detecta; manual: JOIN_HOST=192.168.1.50 docker compose up -d --build
       JOIN_HOST: ${JOIN_HOST:-}
+      JOIN_HOSTS: ${JOIN_HOSTS:-}
     volumes:
       - node1-data:/data
     ports:
@@ -36,24 +49,37 @@ services:
       dockerfile: Dockerfile
       args:
         VITE_INITIAL_NODE_INDEX: "1"
+        VITE_NODE1_URL: ${VITE_NODE1_URL:-}
+        VITE_NODE2_URL: ${VITE_NODE2_URL:-}
+        VITE_REQUEST_TIMEOUT_MS: ${VITE_REQUEST_TIMEOUT_MS:-}
+        VITE_HEALTH_CHECK_INTERVAL_MS: ${VITE_HEALTH_CHECK_INTERVAL_MS:-}
+        VITE_HEALTH_CHECK_TIMEOUT_MS: ${VITE_HEALTH_CHECK_TIMEOUT_MS:-}
+        VITE_FAILOVER_FAILURE_THRESHOLD: ${VITE_FAILOVER_FAILURE_THRESHOLD:-}
     container_name: trivia-node2
     environment:
       NODE_ID: node2
       PORT: 4002
       FRONTEND_PORT: 8080
+      PUBLIC_FRONTEND_PORT: 8082
       PEER_ID: node1
-      PEER_URL: http://node1:4001
+      # En una sola PC el peer es el otro contenedor. En 2 PCs:
+      # NODE2_PEER_URL=http://IP_PC1:4001 (ver INICIAR_TODO.bat 2 <IP_PC1>).
+      PEER_URL: ${NODE2_PEER_URL:-http://node1:4001}
       ROLE: passive
       PUBLIC_URL: http://localhost:4002
       DB_DIR: /data
       QUIZ_DB_PATH: /data/node2-quiz.db
       GAME_DB_PATH: /data/node2-game.db
       SYNC_DB_PATH: /data/node2-sync.db
-      HEARTBEAT_INTERVAL_MS: 500
-      HEARTBEAT_TIMEOUT_MS: 1500
+      # Tolerancia P2P para LAN/Wi-Fi: si la red tiene un pico, no se promueve
+      # el pasivo hasta acumular ~5 s sin latidos exitosos.
+      HEARTBEAT_INTERVAL_MS: ${HEARTBEAT_INTERVAL_MS:-1000}
+      HEARTBEAT_TIMEOUT_MS: ${HEARTBEAT_TIMEOUT_MS:-5000}
+      PEER_TIMEOUT_MS: ${PEER_TIMEOUT_MS:-2500}
       # IP/host LAN que se publica en /join-info para el QR.
-      # INICIAR_TODO.bat la detecta; manual: JOIN_HOST=192.168.1.50 docker compose up -d --build
+      # INICIAR_TODO.bat las detecta; manual: JOIN_HOST=192.168.1.50 docker compose up -d --build
       JOIN_HOST: ${JOIN_HOST:-}
+      JOIN_HOSTS: ${JOIN_HOSTS:-}
     volumes:
       - node2-data:/data
     ports:

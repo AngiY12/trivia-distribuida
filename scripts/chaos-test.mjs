@@ -110,7 +110,7 @@ async function main() {
   }
 
   const promoted = await waitFor(
-    'node2 se promovió a activo (< 1.5 s + margen)',
+    'node2 se promovió a activo (< 5 s + margen)',
     async () => {
       const health = await api(NODE2, '/health');
       return health.role === 'active' ? health : false;

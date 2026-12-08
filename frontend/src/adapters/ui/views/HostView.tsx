@@ -8,9 +8,37 @@ interface Props {
   onNavigate: (tab: 'create') => void;
 }
 
+interface JoinHostOption {
+  address: string;
+  interface?: string;
+  label?: string;
+}
+
+interface JoinInfoResponse {
+  host?: string;
+  port?: number;
+  hosts?: JoinHostOption[];
+}
+
+const JOIN_HOST_STORAGE_KEY = 'trivia.joinHost';
+
+function storedJoinHost(): string | null {
+  try {
+    return localStorage.getItem(JOIN_HOST_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
 export function HostView({ controller, state, onNavigate }: Props) {
   const [quizId, setQuizId] = useState('');
-  const [joinHost, setJoinHost] = useState(() => window.location.hostname);
+  const [joinHost, setJoinHost] = useState(
+    () => storedJoinHost() ?? window.location.hostname,
+  );
+  const [joinPort, setJoinPort] = useState(
+    () => window.location.port || '8080',
+  );
+  const [joinHosts, setJoinHosts] = useState<JoinHostOption[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const { host, session, pendingAction } = state;
 
@@ -18,8 +46,20 @@ export function HostView({ controller, state, onNavigate }: Props) {
     let active = true;
     fetch('/join-info')
       .then((response) => (response.ok ? response.json() : null))
-      .then((data: { host?: string } | null) => {
-        if (active && data?.host) setJoinHost(data.host);
+      .then((data: JoinInfoResponse | null) => {
+        if (!active || !data) return;
+        const options = Array.isArray(data.hosts)
+          ? data.hosts.filter((item) => item?.address)
+          : [];
+        setJoinHosts(options);
+
+        const stored = storedJoinHost();
+        const preferred =
+          stored && options.some((item) => item.address === stored)
+            ? stored
+            : data.host ?? window.location.hostname;
+        setJoinHost(preferred);
+        if (data.port) setJoinPort(String(data.port));
       })
       .catch(() => {
         // Sin endpoint (p. ej. vite dev): se usa el hostname actual.
@@ -28,6 +68,15 @@ export function HostView({ controller, state, onNavigate }: Props) {
       active = false;
     };
   }, []);
+
+  const chooseJoinHost = (address: string): void => {
+    setJoinHost(address);
+    try {
+      localStorage.setItem(JOIN_HOST_STORAGE_KEY, address);
+    } catch {
+      // localStorage no disponible.
+    }
+  };
 
   useEffect(() => {
     if (!session || session.phase !== 'QUESTION') return;
@@ -136,9 +185,9 @@ export function HostView({ controller, state, onNavigate }: Props) {
   const qrParams = new URLSearchParams({ pin: host.pin });
   if (session?.id) qrParams.set('session', session.id);
   qrParams.set('section', qrSection);
-  const portPart = window.location.port ? `:${window.location.port}` : ':8080';
+  const portPart = joinPort ? `:${joinPort}` : '';
   const joinUrl = `${window.location.protocol}//${joinHost}${portPart}/?${qrParams.toString()}`;
-  const qrKey = `${session?.id ?? host.pin}:${qrSection}`;
+  const qrKey = `${session?.id ?? host.pin}:${qrSection}:${joinHost}`;
 
   return (
     <>
@@ -166,6 +215,22 @@ export function HostView({ controller, state, onNavigate }: Props) {
         <p className="muted qr-caption">
           Escanea desde un celular en la misma red Wi-Fi · QR {qrSection}
         </p>
+        {joinHosts.length > 1 && (
+          <label className="join-host-picker">
+            <span className="label">IP LAN para el QR</span>
+            <select
+              value={joinHost}
+              onChange={(event) => chooseJoinHost(event.target.value)}
+            >
+              {joinHosts.map((item) => (
+                <option key={item.address} value={item.address}>
+                  {item.address}
+                  {item.interface ? ` · ${item.interface}` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <p className="mono qr-url">{joinUrl}</p>
         <a className="qr-link" href={joinUrl} target="_blank" rel="noreferrer">
           Abrir enlace de unión

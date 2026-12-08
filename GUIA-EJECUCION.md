@@ -36,6 +36,8 @@ O manualmente:
 docker compose up -d --build
 ```
 
+También puedes copiar `.env.example` a `.env` para guardar IPs y URLs persistentes.
+
 Esto levanta:
 
 | Contenedor | Incluye | Frontend | API/WS |
@@ -46,16 +48,62 @@ Esto levanta:
 Cada contenedor usa la imagen construida desde el `Dockerfile` raíz y arranca
 backend + frontend con `deploy/node-entrypoint.mjs`.
 
-`INICIAR_TODO.bat` detecta la IP LAN y la publica como `JOIN_HOST` para que el QR
-del host sea accesible desde el celular. Si la IP detectada no es la correcta:
+`INICIAR_TODO.bat` detecta todas las IPv4 LAN reales, descarta interfaces virtuales
+(Docker/WSL/Hyper-V/vEthernet/bridges/APIPA) y, si hay varias, permite elegir la IP
+del QR. La lista se publica en `/join-info` y también puedes cambiarla en vivo desde
+el selector **IP LAN para el QR** de la vista Host.
+
+Si la detección no es correcta:
 
 ```bat
 set JOIN_HOST=192.168.x.x
+set JOIN_HOSTS=192.168.x.x,192.168.y.y
 INICIAR_TODO.bat
 ```
 
 Espera hasta ver en la terminal algo como:
 `Nodo de trivia escuchando ... port: 4001 / 4002`.
+
+### Paso 1b. Ejecutar en dos PCs distintas
+
+Cada PC levanta un solo nodo completo, con `PEER_URL` apuntando a la IP LAN de la
+otra máquina. No se usa proxy ni balanceador.
+
+PC 1 (`192.168.1.10`), peer en PC 2 (`192.168.1.11`):
+
+```bat
+INICIAR_TODO.bat 1 192.168.1.11
+```
+
+PC 2 (`192.168.1.11`), peer en PC 1 (`192.168.1.10`):
+
+```bat
+INICIAR_TODO.bat 2 192.168.1.10
+```
+
+Abre PC 1 en `http://192.168.1.10:8081` y PC 2 en `http://192.168.1.11:8082`.
+En **ambas PCs**, en una terminal elevada (Administrador), permite el tráfico entrante:
+
+```bat
+netsh advfirewall firewall add rule name="Trivia API" dir=in action=allow protocol=TCP localport=4001,4002
+netsh advfirewall firewall add rule name="Trivia Web" dir=in action=allow protocol=TCP localport=8081,8082
+```
+
+Verifica la ruta P2P antes de jugar:
+
+```powershell
+# En PC 1 debe responder el nodo 2
+Invoke-RestMethod http://192.168.1.11:4002/health | ConvertTo-Json
+
+# En PC 2 debe responder el nodo 1
+Invoke-RestMethod http://192.168.1.10:4001/health | ConvertTo-Json
+```
+
+El Smart Client recibe ambas URLs mediante `VITE_NODE1_URL` y `VITE_NODE2_URL`, así
+que el failover sigue siendo directo entre PCs. Consulta `/health` cada 2 s y solo
+conmuta tras 3 fallos consecutivos; el backend espera 5 s sin latidos P2P antes de
+promover al pasivo. Los motivos aparecen en **Diagnóstico → Logs** como
+`timeout de health-check`, `error de red`, `WebSocket` o `Manual`.
 
 ### Paso 2. Verificar que los nodos están sanos
 
@@ -175,7 +223,8 @@ $env:PORT='4001'
 $env:PEER_ID='node2'
 $env:PEER_URL='http://localhost:4002'
 $env:ROLE='active'
-$env:DB_PATH='./data/node1.db'
+$env:DB_DIR='./data'
+$env:QUIZ_DB_PATH='./data/node1-quiz.db'; $env:GAME_DB_PATH='./data/node1-game.db'; $env:SYNC_DB_PATH='./data/node1-sync.db'
 node backend/dist/main.js
 ```
 
@@ -187,7 +236,8 @@ $env:PORT='4002'
 $env:PEER_ID='node1'
 $env:PEER_URL='http://localhost:4001'
 $env:ROLE='passive'
-$env:DB_PATH='./data/node2.db'
+$env:DB_DIR='./data'
+$env:QUIZ_DB_PATH='./data/node2-quiz.db'; $env:GAME_DB_PATH='./data/node2-game.db'; $env:SYNC_DB_PATH='./data/node2-sync.db'
 node backend/dist/main.js
 ```
 
@@ -287,7 +337,10 @@ npm run chaos
 | Escrituras fallan con `409 NOT_LEADER` | Estás apuntando al pasivo. El Smart Client hace failover automático; también puedes usar el nodo activo. |
 | El puerto 4001/4002/8081/8082 está ocupado | Detén el proceso anterior o cambia el mapeo en `docker-compose.yml`. |
 | Dos pestañas muestran el mismo jugador | Usa incógnito u otro navegador: `localStorage` es compartido por origen. |
-| El failover tarda ~1.5 s | Es el timeout configurado de heartbeat; es el comportamiento esperado. |
+| El failover tarda ~5-10 s | Es intencional: 5 s de heartbeat P2P y 3 fallos consecutivos del Smart Client para evitar falsos positivos por latencia. |
+| El nodo conmuta aunque el proceso está vivo | Revisa `Último error de salud` en Diagnóstico; solo debe conmutar tras 3 fallos consecutivos. Si hay pérdida de paquetes real, revisa Wi-Fi/Firewall. |
+| En 2 PCs el peer no responde | Verifica `NODE1_PEER_URL`/`NODE2_PEER_URL`, que ambas PCs estén en la misma LAN y que el Firewall permita TCP 4001/4002/8081/8082. |
+| El QR usa una IP virtual de Docker/WSL/VirtualBox | Ejecuta con `INICIAR_TODO.bat` o define `JOIN_HOST`/`JOIN_HOSTS`; el selector de la vista Host también permite cambiarla. |
 | Quiero empezar de cero | `docker compose down -v` (borra volúmenes) y vuelve a `up --build`. |
 | Al reiniciar Node1 no recupera el liderazgo | Correcto: Node2 tiene término mayor y sigue como líder; Node1 queda pasivo y sincronizado. |
 
@@ -301,14 +354,22 @@ npm run chaos
 | `PORT` | `4001` / `4002` |
 | `PEER_ID` | id del nodo par |
 | `PEER_URL` | URL HTTP del nodo par (canal P2P) |
+| `NODE1_PEER_URL` / `NODE2_PEER_URL` | override por máquina del peer de cada nodo (2 PCs) |
 | `ROLE` | `active` / `passive` inicial |
 | `FRONTEND_PORT` | puerto interno del frontend dentro del contenedor (`8080`) |
+| `PUBLIC_FRONTEND_PORT` | puerto host publicado (`8081` / `8082`) que se reporta en `/join-info` |
 | `DB_DIR` | directorio de datos (`/data`) |
 | `QUIZ_DB_PATH` / `GAME_DB_PATH` / `SYNC_DB_PATH` | rutas de las 3 SQLite WAL locales |
-| `HEARTBEAT_INTERVAL_MS` | 500 por defecto |
-| `HEARTBEAT_TIMEOUT_MS` | 1500 por defecto |
-| `JOIN_HOST` | IP/host LAN que se publica en `/join-info` para el QR |
+| `HEARTBEAT_INTERVAL_MS` | 1000 por defecto |
+| `HEARTBEAT_TIMEOUT_MS` | 5000 por defecto |
+| `PEER_TIMEOUT_MS` | 2500 por defecto; timeout de cada request P2P |
+| `JOIN_HOST` | IP/host LAN seleccionada que se publica en `/join-info` para el QR |
+| `JOIN_HOSTS` | lista de IPs LAN disponibles para el selector de QR (`/join-info`) |
 | `VITE_NODE1_URL` / `VITE_NODE2_URL` | endpoints del Smart Client (build del frontend) |
+| `VITE_HEALTH_CHECK_INTERVAL_MS` | 2000 por defecto; intervalo del health-check |
+| `VITE_HEALTH_CHECK_TIMEOUT_MS` | 2500 por defecto; timeout de cada health-check |
+| `VITE_FAILOVER_FAILURE_THRESHOLD` | 3 por defecto; fallos consecutivos antes de conmutar |
+| `VITE_REQUEST_TIMEOUT_MS` | 4000 por defecto; timeout de las peticiones normales |
 
 | Puerto host | Servicio |
 |---|---|

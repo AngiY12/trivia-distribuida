@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type { AppState, TriviaAppController } from '../TriviaAppController';
 
 interface Props {
@@ -5,21 +6,157 @@ interface Props {
   state: AppState;
 }
 
+function formatAge(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) return '—';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(1)} s`;
+}
+
+function formatUptime(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) return '—';
+  const seconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  if (hours > 0) return `${hours} h ${minutes % 60} min`;
+  if (minutes > 0) return `${minutes} min ${seconds % 60} s`;
+  return `${seconds} s`;
+}
+
+function formatClock(at: number): string {
+  return new Date(at).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+}
+
+type FeedbackTone = 'ok' | 'warn' | 'error';
+type BusyAction = 'failover' | 'refresh' | 'reset' | null;
+
+interface ActionFeedback {
+  tone: FeedbackTone;
+  message: string;
+}
+
 export function DiagnosticsView({ controller, state }: Props) {
+  const [now, setNow] = useState(() => Date.now());
+  const [busyAction, setBusyAction] = useState<BusyAction>(null);
+  const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
   const nodes = controller.getNodes();
   const failovers = controller.getFailoverLog();
   const pending = state.outbox.filter((item) => item.status === 'PENDING');
   const acked = state.outbox.filter((item) => item.status === 'ACK');
   const runtime = state.runtime;
-  const busyFailover = state.pendingAction === 'failover';
+  const busyFailover = busyAction === 'failover' || state.pendingAction === 'failover';
+  const anyPending = busyAction !== null || state.pendingAction !== null;
+  const activeNode = nodes.find((node) => node.active);
+  const pingAge = runtime.lastPingAt > 0 ? Math.max(0, now - runtime.lastPingAt) : null;
+  const healthCheckAge =
+    runtime.lastHealthCheckAt > 0
+      ? Math.max(0, now - runtime.lastHealthCheckAt)
+      : null;
+  const refreshAge =
+    runtime.lastRefreshAt > 0 ? Math.max(0, now - runtime.lastRefreshAt) : null;
+  const peerHealthy =
+    runtime.peerMsSinceHeartbeat !== null && runtime.peerMsSinceHeartbeat <= 5000;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  async function handleForceFailover(): Promise<void> {
+    if (busyAction !== null) return;
+    setBusyAction('failover');
+    setFeedback(null);
+    try {
+      const result = await controller.forceFailover();
+      if (result.switched) {
+        const role =
+          result.targetRole === 'active'
+            ? 'activo'
+            : result.targetRole === 'passive'
+              ? 'pasivo'
+              : 'desconocido';
+        setFeedback({
+          tone: result.targetRole === 'active' ? 'ok' : 'warn',
+          message: `${result.message} · ${result.toBaseUrl ?? '—'} · rol ${role} · ${formatClock(result.at)}`,
+        });
+      } else {
+        setFeedback({ tone: 'error', message: result.message });
+      }
+    } catch (error) {
+      setFeedback({
+        tone: 'error',
+        message: `No se pudo forzar el failover: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleRefresh(): Promise<void> {
+    if (busyAction !== null) return;
+    setBusyAction('refresh');
+    setFeedback(null);
+    try {
+      const result = await controller.refreshAll();
+      setFeedback({
+        tone: result.online === result.total ? 'ok' : 'warn',
+        message: `Actualizado a las ${formatClock(result.at)} · ${result.online}/${result.total} nodos en línea`,
+      });
+    } catch (error) {
+      setFeedback({
+        tone: 'error',
+        message: `No se pudo refrescar: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleResetClient(): Promise<void> {
+    if (busyAction !== null) return;
+    setBusyAction('reset');
+    setFeedback(null);
+    try {
+      const result = await controller.resetClient();
+      setFeedback({
+        tone: 'ok',
+        message: result.sessionPreserved
+          ? `Cliente reiniciado a las ${formatClock(result.at)} · sesión y puntajes conservados`
+          : `Cliente reiniciado a las ${formatClock(result.at)} · sin sesión activa`,
+      });
+    } catch (error) {
+      setFeedback({
+        tone: 'error',
+        message: `No se pudo reiniciar el cliente: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  }
 
   return (
     <div className="diagnostics">
       <section className="card">
         <h3>Clúster activo-pasivo</h3>
+        <p className="muted">
+          Actualización automática cada {(runtime.healthCheckIntervalMs / 1000).toFixed(1)} s;
+          failover tras {runtime.healthFailureThreshold} fallos consecutivos de salud.
+        </p>
         <dl className="kv">
-          <dt>Nodo activo</dt>
-          <dd>{runtime.activeNodeId}</dd>
+          <dt>Nodo conectado</dt>
+          <dd>{runtime.nodeId || '—'}</dd>
+          <dt>Endpoint activo</dt>
+          <dd className="mono">{activeNode?.baseUrl ?? '—'}</dd>
           <dt>Rol</dt>
           <dd>{runtime.role}</dd>
           <dt>Término</dt>
@@ -28,30 +165,112 @@ export function DiagnosticsView({ controller, state }: Props) {
           <dd>{runtime.lastSeq}</dd>
           <dt>Online</dt>
           <dd>{runtime.online ? 'sí' : 'no'}</dd>
+          <dt>Salud</dt>
+          <dd>
+            <span
+              className={
+                runtime.online
+                  ? 'badge ok'
+                  : runtime.healthFailures > 0
+                    ? 'badge warn'
+                    : 'badge'
+              }
+            >
+              {runtime.online
+                ? 'OK'
+                : runtime.healthFailures > 0
+                  ? `degradada ${runtime.healthFailures}/${runtime.healthFailureThreshold}`
+                  : 'esperando'}
+            </span>
+          </dd>
           <dt>WebSocket</dt>
           <dd>{state.wsConnected ? 'conectado' : 'desconectado'}</dd>
+          <dt>Último ping OK</dt>
+          <dd>
+            {runtime.lastPingAt > 0
+              ? `${new Date(runtime.lastPingAt).toLocaleTimeString()} (${formatAge(pingAge)})`
+              : 'esperando…'}
+          </dd>
+          <dt>Último health-check</dt>
+          <dd>
+            {runtime.lastHealthCheckAt > 0
+              ? `${new Date(runtime.lastHealthCheckAt).toLocaleTimeString()} (${formatAge(healthCheckAge)})`
+              : 'esperando…'}
+          </dd>
+          <dt>Último error de salud</dt>
+          <dd className="mono diagnostics-health-error">
+            {runtime.lastHealthError ?? '—'}
+          </dd>
+          <dt>Journal</dt>
+          <dd>{runtime.journalMode ?? '—'}</dd>
+          <dt>Uptime</dt>
+          <dd>{formatUptime(runtime.uptimeMs)}</dd>
+          <dt>Eventos</dt>
+          <dd>{runtime.events ?? '—'}</dd>
           <dt>Failovers</dt>
           <dd>{runtime.failovers}</dd>
         </dl>
         <div className="row wrap">
           <button
             className="secondary"
-            disabled={busyFailover}
-            onClick={() => void controller.forceFailover()}
+            disabled={anyPending || busyFailover}
+            onClick={() => void handleForceFailover()}
           >
             {busyFailover ? 'Conmutando…' : 'Forzar failover'}
           </button>
-          <button className="secondary" onClick={() => void controller.refreshAll()}>
-            Refrescar
+          <button
+            className="secondary"
+            disabled={anyPending}
+            onClick={() => void handleRefresh()}
+          >
+            {busyAction === 'refresh' ? 'Actualizando…' : 'Refrescar'}
           </button>
           <button
             className="danger"
-            disabled={busyFailover}
-            onClick={() => void controller.resetClient()}
+            disabled={anyPending}
+            onClick={() => void handleResetClient()}
           >
-            Reiniciar cliente
+            {busyAction === 'reset' ? 'Reiniciando…' : 'Reiniciar cliente'}
           </button>
         </div>
+        {feedback && (
+          <p className={`diagnostics-feedback ${feedback.tone}`} role="status">
+            {feedback.message}
+          </p>
+        )}
+        <p className="muted diagnostics-refresh-time">
+          {runtime.lastRefreshAt > 0
+            ? `Actualizado a las ${formatClock(runtime.lastRefreshAt)} (${formatAge(refreshAge)})`
+            : 'Sin refresco manual todavía'}
+        </p>
+      </section>
+
+      <section className="card">
+        <h3>Peer / keep-alive</h3>
+        {runtime.peerId ? (
+          <dl className="kv">
+            <dt>Peer</dt>
+            <dd>{runtime.peerId}</dd>
+            <dt>URL P2P</dt>
+            <dd className="mono">{runtime.peerUrl ?? '—'}</dd>
+            <dt>Rol peer</dt>
+            <dd>{runtime.peerRole ?? '—'}</dd>
+            <dt>Término peer</dt>
+            <dd>{runtime.peerTerm ?? '—'}</dd>
+            <dt>Última secuencia peer</dt>
+            <dd>{runtime.peerLastSeq ?? '—'}</dd>
+            <dt>Latido</dt>
+            <dd>{formatAge(runtime.peerMsSinceHeartbeat)}</dd>
+            <dt>Estado peer</dt>
+            <dd>
+              <span className={peerHealthy ? 'badge ok' : 'badge warn'}>
+                {peerHealthy ? 'latido reciente' : 'sin latido reciente'}
+              </span>
+            </dd>
+          </dl>
+        ) : (
+          <p className="muted">Sin datos del peer todavía.</p>
+        )}
       </section>
 
       <section className="card">
@@ -61,15 +280,34 @@ export function DiagnosticsView({ controller, state }: Props) {
             <tr>
               <th>Nodo</th>
               <th>Endpoint</th>
-              <th>Estado</th>
+              <th>Salud</th>
+              <th>Rol</th>
+              <th>Término</th>
+              <th>Seq</th>
             </tr>
           </thead>
           <tbody>
-            {nodes.map((node) => (
-              <tr key={node.id} className={node.active ? 'me' : ''}>
-                <td>{node.id}</td>
+            {runtime.nodes.map((node) => (
+              <tr
+                key={node.id}
+                className={node.index === runtime.activeNodeIndex ? 'me' : ''}
+              >
+                <td>
+                  {node.id}
+                  {node.index === runtime.activeNodeIndex ? ' (cliente)' : ''}
+                </td>
                 <td className="mono">{node.baseUrl}</td>
-                <td>{node.active ? 'activo (cliente)' : 'disponible'}</td>
+                <td>
+                  <span
+                    className={node.online ? 'badge ok' : 'badge danger'}
+                    title={node.error ?? undefined}
+                  >
+                    {node.online ? 'en línea' : 'sin respuesta'}
+                  </span>
+                </td>
+                <td>{node.role}</td>
+                <td>{node.term ?? '—'}</td>
+                <td>{node.lastSeq ?? '—'}</td>
               </tr>
             ))}
           </tbody>

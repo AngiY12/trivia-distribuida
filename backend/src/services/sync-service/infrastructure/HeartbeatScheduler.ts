@@ -25,7 +25,7 @@ export class HeartbeatScheduler {
     private readonly sync: SyncReplicationPort,
     private readonly store: SyncEventStore,
     private readonly logger: Logger,
-    private readonly intervalMs = 500,
+    private readonly intervalMs = 1000,
   ) {
     this.lastRole = election.role();
   }
@@ -50,13 +50,6 @@ export class HeartbeatScheduler {
     try {
       this.ticks += 1;
 
-      const timeoutTransition = this.election.checkTimeout();
-      if (timeoutTransition.promoted) {
-        this.logger.warn('Promoción automática por timeout de heartbeat', {
-          term: this.election.term(),
-        });
-      }
-
       try {
         const heartbeat = this.election.heartbeat(this.store.lastSeq());
         const peerState = await this.peer.sendHeartbeat(heartbeat);
@@ -70,7 +63,16 @@ export class HeartbeatScheduler {
           void this.sync.syncWithPeer();
         }
       } catch {
-        // Peer caído o inalcanzable: la elección por timeout decide.
+        // Peer caído o inalcanzable. El timeout se evalúa después del intento
+        // para no promover por un bloqueo local del scheduler.
+      }
+
+      const timeoutTransition = this.election.checkTimeout();
+      if (timeoutTransition.promoted) {
+        this.logger.warn('Promoción automática por timeout de heartbeat', {
+          term: this.election.term(),
+          msSincePeerHeartbeat: this.election.msSincePeerHeartbeat(),
+        });
       }
 
       this.detectRoleChange();

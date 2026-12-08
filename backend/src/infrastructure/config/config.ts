@@ -15,11 +15,17 @@ export interface NodeConfig {
   syncDbPath: string;
   heartbeatIntervalMs: number;
   heartbeatTimeoutMs: number;
+  peerTimeoutMs: number;
   publicUrl: string;
 }
 
 function parseRole(value: string | undefined, fallback: NodeRole): NodeRole {
   return value === 'active' || value === 'passive' ? value : fallback;
+}
+
+function parsePositiveNumber(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): NodeConfig {
@@ -43,8 +49,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): NodeConfig {
     quizDbPath: env.QUIZ_DB_PATH ?? join(dbDir, `${nodeId}-quiz.db`),
     gameDbPath: env.GAME_DB_PATH ?? join(dbDir, `${nodeId}-game.db`),
     syncDbPath: env.SYNC_DB_PATH ?? env.DB_PATH ?? join(dbDir, `${nodeId}-sync.db`),
-    heartbeatIntervalMs: Number(env.HEARTBEAT_INTERVAL_MS ?? 500),
-    heartbeatTimeoutMs: Number(env.HEARTBEAT_TIMEOUT_MS ?? 1500),
+    heartbeatIntervalMs: parsePositiveNumber(env.HEARTBEAT_INTERVAL_MS, 1000),
+    heartbeatTimeoutMs: parsePositiveNumber(env.HEARTBEAT_TIMEOUT_MS, 5000),
+    peerTimeoutMs: parsePositiveNumber(env.PEER_TIMEOUT_MS, 2500),
     publicUrl: env.PUBLIC_URL ?? `http://localhost:${port}`,
   };
 }

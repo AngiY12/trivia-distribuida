@@ -70,6 +70,7 @@ export function buildApplication(config: NodeConfig = loadConfig()): Application
     initialRole: config.initialRole,
     heartbeatIntervalMs: config.heartbeatIntervalMs,
     heartbeatTimeoutMs: config.heartbeatTimeoutMs,
+    peerTimeoutMs: config.peerTimeoutMs,
   };
 
   const syncModule = createSyncService({

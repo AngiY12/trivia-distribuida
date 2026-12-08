@@ -39,7 +39,10 @@ export function createSyncService(deps: SyncServiceDependencies): SyncModule {
     () => deps.clock.now(),
     deps.config.heartbeatTimeoutMs,
   );
-  const peer = new HttpPeerTransport(deps.config.peerUrl);
+  const peer = new HttpPeerTransport(
+    deps.config.peerUrl,
+    deps.config.peerTimeoutMs,
+  );
   const publisher = new QueueSyncEventPublisher(deps.queue);
   const consensus = new ConsensusReplicationService(
     deps.config.nodeId,

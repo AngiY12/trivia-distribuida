@@ -81,6 +81,7 @@ export interface ClusterInfo {
   journalMode?: string;
   uptimeMs?: number;
   peerId?: string;
+  peerUrl?: string;
   msSincePeerHeartbeat?: number;
   peerState?: {
     nodeId: string;
