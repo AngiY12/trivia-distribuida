@@ -39,5 +39,7 @@ export function createTriviaController(): TriviaAppController {
     outbox,
     local,
     realtime,
+    reconnectBaseDelayMs: config.reconnectBaseDelayMs,
+    reconnectMaxDelayMs: config.reconnectMaxDelayMs,
   });
 }

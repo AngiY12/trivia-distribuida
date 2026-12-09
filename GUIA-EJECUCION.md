@@ -50,7 +50,7 @@ backend + frontend con `deploy/node-entrypoint.mjs`.
 
 `INICIAR_TODO.bat` detecta todas las IPv4 LAN reales, descarta interfaces virtuales
 (Docker/WSL/Hyper-V/vEthernet/bridges/APIPA) y, si hay varias, permite elegir la IP
-del QR. La lista se publica en `/join-info` y también puedes cambiarla en vivo desde
+del QR. La lista se publica en `/join-info` del frontend del nodo activo (el QR y el enlace cambian de host/puerto tras un failover) y también puedes cambiarla en vivo desde
 el selector **IP LAN para el QR** de la vista Host.
 
 Si la detección no es correcta:
@@ -99,9 +99,9 @@ Invoke-RestMethod http://192.168.1.11:4002/health | ConvertTo-Json
 Invoke-RestMethod http://192.168.1.10:4001/health | ConvertTo-Json
 ```
 
-El Smart Client recibe ambas URLs mediante `VITE_NODE1_URL` y `VITE_NODE2_URL`, así
-que el failover sigue siendo directo entre PCs. Consulta `/health` cada 2 s y solo
-conmuta tras 3 fallos consecutivos; el backend espera 5 s sin latidos P2P antes de
+El Smart Client recibe ambas APIs mediante `VITE_NODE1_URL`/`VITE_NODE2_URL` y ambas URLs de frontend mediante `VITE_NODE1_FRONTEND_URL`/`VITE_NODE2_FRONTEND_URL`, así
+que el failover sigue siendo directo entre PCs. Consulta `/health` cada 1 s y solo
+conmuta tras 3 fallos consecutivos; el backend espera 3 s sin latidos P2P antes de
 promover al pasivo. Los motivos aparecen en **Diagnóstico → Logs** como
 `timeout de health-check`, `error de red`, `WebSocket` o `Manual`.
 
@@ -302,7 +302,7 @@ npm run smoke
 npm run chaos
 ```
 
-El script crea una sesión, responde, detiene Node1, espera la promoción de Node2, verifica `RESUME_SESSION` y reinicia Node1.
+El script detecta el nodo activo, crea una sesión y responde allí, detiene ese nodo, espera la promoción del pasivo, verifica `RESUME_SESSION` y reinicia el nodo detenido.
 
 Con procesos locales, usa el modo manual:
 
@@ -337,7 +337,7 @@ npm run chaos
 | Escrituras fallan con `409 NOT_LEADER` | Estás apuntando al pasivo. El Smart Client hace failover automático; también puedes usar el nodo activo. |
 | El puerto 4001/4002/8081/8082 está ocupado | Detén el proceso anterior o cambia el mapeo en `docker-compose.yml`. |
 | Dos pestañas muestran el mismo jugador | Usa incógnito u otro navegador: `localStorage` es compartido por origen. |
-| El failover tarda ~5-10 s | Es intencional: 5 s de heartbeat P2P y 3 fallos consecutivos del Smart Client para evitar falsos positivos por latencia. |
+| El failover tarda unos segundos | Es intencional: 3 s de timeout P2P, health-check cada 1 s y 3 fallos consecutivos. Si el peer ya aparece activo, el cliente conmuta en el siguiente check. |
 | El nodo conmuta aunque el proceso está vivo | Revisa `Último error de salud` en Diagnóstico; solo debe conmutar tras 3 fallos consecutivos. Si hay pérdida de paquetes real, revisa Wi-Fi/Firewall. |
 | En 2 PCs el peer no responde | Verifica `NODE1_PEER_URL`/`NODE2_PEER_URL`, que ambas PCs estén en la misma LAN y que el Firewall permita TCP 4001/4002/8081/8082. |
 | El QR usa una IP virtual de Docker/WSL/VirtualBox | Ejecuta con `INICIAR_TODO.bat` o define `JOIN_HOST`/`JOIN_HOSTS`; el selector de la vista Host también permite cambiarla. |
@@ -360,16 +360,18 @@ npm run chaos
 | `PUBLIC_FRONTEND_PORT` | puerto host publicado (`8081` / `8082`) que se reporta en `/join-info` |
 | `DB_DIR` | directorio de datos (`/data`) |
 | `QUIZ_DB_PATH` / `GAME_DB_PATH` / `SYNC_DB_PATH` | rutas de las 3 SQLite WAL locales |
-| `HEARTBEAT_INTERVAL_MS` | 1000 por defecto |
-| `HEARTBEAT_TIMEOUT_MS` | 5000 por defecto |
-| `PEER_TIMEOUT_MS` | 2500 por defecto; timeout de cada request P2P |
+| `HEARTBEAT_INTERVAL_MS` | 500 por defecto |
+| `HEARTBEAT_TIMEOUT_MS` | 3000 por defecto |
+| `PEER_TIMEOUT_MS` | 1500 por defecto; timeout de cada request P2P |
 | `JOIN_HOST` | IP/host LAN seleccionada que se publica en `/join-info` para el QR |
 | `JOIN_HOSTS` | lista de IPs LAN disponibles para el selector de QR (`/join-info`) |
-| `VITE_NODE1_URL` / `VITE_NODE2_URL` | endpoints del Smart Client (build del frontend) |
-| `VITE_HEALTH_CHECK_INTERVAL_MS` | 2000 por defecto; intervalo del health-check |
-| `VITE_HEALTH_CHECK_TIMEOUT_MS` | 2500 por defecto; timeout de cada health-check |
+| `VITE_NODE1_URL` / `VITE_NODE2_URL` | endpoints API/WS del Smart Client (build del frontend) |
+| `VITE_NODE1_FRONTEND_URL` / `VITE_NODE2_FRONTEND_URL` | frontend de cada nodo; si se omiten se infieren desde el API (4001→8081, 4002→8082) |
+| `VITE_HEALTH_CHECK_INTERVAL_MS` | 1000 por defecto; intervalo del health-check |
+| `VITE_HEALTH_CHECK_TIMEOUT_MS` | 1200 por defecto; timeout de cada health-check |
 | `VITE_FAILOVER_FAILURE_THRESHOLD` | 3 por defecto; fallos consecutivos antes de conmutar |
 | `VITE_REQUEST_TIMEOUT_MS` | 4000 por defecto; timeout de las peticiones normales |
+| `VITE_WS_RECONNECT_BASE_MS` / `VITE_WS_RECONNECT_MAX_MS` | 500 / 5000 ms; backoff de reconexión WebSocket |
 
 | Puerto host | Servicio |
 |---|---|

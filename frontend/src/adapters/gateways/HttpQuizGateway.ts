@@ -152,6 +152,10 @@ export class HttpQuizGateway implements QuizGateway {
     return this.nodes[index]?.baseUrl ?? '';
   }
 
+  frontendUrlAt(index: number): string {
+    return this.nodes[index]?.frontendUrl ?? '';
+  }
+
   private async request<T>(
     path: string,
     init: RequestInit,

@@ -31,6 +31,14 @@ function formatClock(at: number): string {
   });
 }
 
+function outboxChangedAt(item: AppState['outbox'][number]): number {
+  return item.ackedAt ?? item.lastAttemptAt ?? item.createdAt;
+}
+
+function shortEventId(eventId: string): string {
+  return `${eventId.slice(0, 8)}…`;
+}
+
 type FeedbackTone = 'ok' | 'warn' | 'error';
 type BusyAction = 'failover' | 'refresh' | 'reset' | null;
 
@@ -47,6 +55,19 @@ export function DiagnosticsView({ controller, state }: Props) {
   const failovers = controller.getFailoverLog();
   const pending = state.outbox.filter((item) => item.status === 'PENDING');
   const acked = state.outbox.filter((item) => item.status === 'ACK');
+  const outboxByActivity = state.outbox
+    .slice()
+    .sort((a, b) => outboxChangedAt(b) - outboxChangedAt(a));
+  const lastOutboxActivity = outboxByActivity[0] ?? null;
+  const lastConfirmed =
+    outboxByActivity.find((item) => item.status === 'ACK') ?? null;
+  const lastPending =
+    outboxByActivity.find((item) => item.status === 'PENDING') ?? null;
+  const lastOutboxError =
+    outboxByActivity.find((item) => item.lastError)?.lastError ?? null;
+  const lastOutboxChangeAt = lastOutboxActivity
+    ? outboxChangedAt(lastOutboxActivity)
+    : null;
   const runtime = state.runtime;
   const busyFailover = busyAction === 'failover' || state.pendingAction === 'failover';
   const anyPending = busyAction !== null || state.pendingAction !== null;
@@ -59,7 +80,7 @@ export function DiagnosticsView({ controller, state }: Props) {
   const refreshAge =
     runtime.lastRefreshAt > 0 ? Math.max(0, now - runtime.lastRefreshAt) : null;
   const peerHealthy =
-    runtime.peerMsSinceHeartbeat !== null && runtime.peerMsSinceHeartbeat <= 5000;
+    runtime.peerMsSinceHeartbeat !== null && runtime.peerMsSinceHeartbeat <= 3000;
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 500);
@@ -315,14 +336,71 @@ export function DiagnosticsView({ controller, state }: Props) {
       </section>
 
       <section className="card wide">
-        <h3>
-          Outbox IndexedDB{' '}
-          <span className="muted">
-            ({pending.length} PENDING · {acked.length} ACK)
+        <div className="row between">
+          <h3>
+            Outbox IndexedDB{' '}
+            <span className="muted">
+              ({pending.length} PENDING · {acked.length} ACK)
+            </span>
+          </h3>
+          <span
+            className={
+              pending.length > 0
+                ? 'badge warn'
+                : acked.length > 0
+                  ? 'badge ok'
+                  : 'badge'
+            }
+          >
+            {pending.length > 0
+              ? 'reintento pendiente'
+              : acked.length > 0
+                ? 'cola al día'
+                : 'sin actividad'}
           </span>
-        </h3>
+        </div>
+        <dl className="kv">
+          <dt>Nodo destino actual</dt>
+          <dd className="mono">
+            {activeNode ? `${activeNode.id} · ${activeNode.baseUrl}` : '—'}
+          </dd>
+          <dt>Último cambio</dt>
+          <dd>
+            {lastOutboxChangeAt !== null
+              ? `${formatClock(lastOutboxChangeAt)} (${formatAge(
+                  Math.max(0, now - lastOutboxChangeAt),
+                )})`
+              : '—'}
+          </dd>
+          <dt>Último confirmado</dt>
+          <dd className="mono">
+            {lastConfirmed
+              ? `${shortEventId(lastConfirmed.eventId)} · Q${
+                  lastConfirmed.questionIndex + 1
+                } · ${formatClock(outboxChangedAt(lastConfirmed))}`
+              : '—'}
+          </dd>
+          <dt>Último pendiente/reintento</dt>
+          <dd className="mono">
+            {lastPending
+              ? `${shortEventId(lastPending.eventId)} · Q${
+                  lastPending.questionIndex + 1
+                } · ${lastPending.attempts ?? 0} intento(s) · ${formatClock(
+                  outboxChangedAt(lastPending),
+                )}`
+              : '—'}
+          </dd>
+          <dt>Último error</dt>
+          <dd className="mono diagnostics-health-error">
+            {lastOutboxError ?? '—'}
+          </dd>
+        </dl>
         {state.outbox.length === 0 ? (
-          <p className="muted">Sin respuestas en cola.</p>
+          <p className="muted">
+            La cola está vacía. Al responder verás aquí el eventId, estado
+            PENDING/ACK, reintentos y errores de red; se conservan los últimos
+            20 ACK para diagnóstico.
+          </p>
         ) : (
           <table className="table">
             <thead>
@@ -331,26 +409,37 @@ export function DiagnosticsView({ controller, state }: Props) {
                 <th>Pregunta</th>
                 <th>Opción</th>
                 <th>Estado</th>
-                <th>Creado</th>
+                <th>Intentos</th>
+                <th>Nodo</th>
+                <th>Último cambio</th>
+                <th>Error</th>
               </tr>
             </thead>
             <tbody>
-              {state.outbox
-                .slice()
-                .sort((a, b) => b.createdAt - a.createdAt)
-                .map((item) => (
-                  <tr key={item.eventId}>
-                    <td className="mono">{item.eventId.slice(0, 8)}…</td>
-                    <td>{item.questionIndex + 1}</td>
-                    <td>{item.optionIndex + 1}</td>
-                    <td>
-                      <span className={item.status === 'ACK' ? 'badge ok' : 'badge warn'}>
-                        {item.status}
-                      </span>
-                    </td>
-                    <td>{new Date(item.createdAt).toLocaleTimeString()}</td>
-                  </tr>
-                ))}
+              {outboxByActivity.map((item) => (
+                <tr key={item.eventId}>
+                  <td className="mono">{shortEventId(item.eventId)}</td>
+                  <td>{item.questionIndex + 1}</td>
+                  <td>{item.optionIndex + 1}</td>
+                  <td>
+                    <span
+                      className={item.status === 'ACK' ? 'badge ok' : 'badge warn'}
+                    >
+                      {item.status}
+                    </span>
+                  </td>
+                  <td>{item.attempts ?? 0}</td>
+                  <td className="mono">{item.lastNodeId ?? '—'}</td>
+                  <td>
+                    {formatClock(outboxChangedAt(item))}
+                    <span className="muted">
+                      {' '}
+                      ({formatAge(Math.max(0, now - outboxChangedAt(item)))})
+                    </span>
+                  </td>
+                  <td className="mono">{item.lastError ?? '—'}</td>
+                </tr>
+              ))}
             </tbody>
           </table>
         )}

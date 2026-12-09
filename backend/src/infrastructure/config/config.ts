@@ -49,9 +49,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): NodeConfig {
     quizDbPath: env.QUIZ_DB_PATH ?? join(dbDir, `${nodeId}-quiz.db`),
     gameDbPath: env.GAME_DB_PATH ?? join(dbDir, `${nodeId}-game.db`),
     syncDbPath: env.SYNC_DB_PATH ?? env.DB_PATH ?? join(dbDir, `${nodeId}-sync.db`),
-    heartbeatIntervalMs: parsePositiveNumber(env.HEARTBEAT_INTERVAL_MS, 1000),
-    heartbeatTimeoutMs: parsePositiveNumber(env.HEARTBEAT_TIMEOUT_MS, 5000),
-    peerTimeoutMs: parsePositiveNumber(env.PEER_TIMEOUT_MS, 2500),
+    heartbeatIntervalMs: parsePositiveNumber(env.HEARTBEAT_INTERVAL_MS, 500),
+    heartbeatTimeoutMs: parsePositiveNumber(env.HEARTBEAT_TIMEOUT_MS, 3000),
+    peerTimeoutMs: parsePositiveNumber(env.PEER_TIMEOUT_MS, 1500),
     publicUrl: env.PUBLIC_URL ?? `http://localhost:${port}`,
   };
 }

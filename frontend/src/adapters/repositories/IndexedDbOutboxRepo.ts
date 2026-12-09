@@ -71,18 +71,93 @@ export class IndexedDbOutboxRepo implements OutboxRepository {
     return items.filter((item) => item.status === 'PENDING');
   }
 
-  async markAck(eventId: string): Promise<void> {
+  async markAttempt(
+    eventId: string,
+    nodeId: string,
+    error?: string,
+  ): Promise<void> {
+    const updatedAt = Date.now();
     if (typeof indexedDB === 'undefined') {
       const item = this.memory.get(eventId);
-      if (item) this.memory.set(eventId, { ...item, status: 'ACK' });
+      if (item) {
+        this.memory.set(eventId, {
+          ...item,
+          attempts: (item.attempts ?? 0) + 1,
+          lastAttemptAt: updatedAt,
+          lastNodeId: nodeId,
+          lastError: error,
+        });
+      }
       return;
     }
     const db = await openDatabase();
     const tx = db.transaction(STORE, 'readwrite');
     const store = tx.objectStore(STORE);
-    const existing = await requestToPromise(store.get(eventId) as IDBRequest<OutboxItem | undefined>);
+    const existing = await requestToPromise(
+      store.get(eventId) as IDBRequest<OutboxItem | undefined>,
+    );
     if (existing) {
-      store.put({ ...existing, status: 'ACK' });
+      store.put({
+        ...existing,
+        attempts: (existing.attempts ?? 0) + 1,
+        lastAttemptAt: updatedAt,
+        lastNodeId: nodeId,
+        lastError: error,
+      });
+    }
+    await transactionDone(tx);
+    db.close();
+  }
+
+  async markAck(eventId: string): Promise<void> {
+    const ackedAt = Date.now();
+    if (typeof indexedDB === 'undefined') {
+      const item = this.memory.get(eventId);
+      if (item) {
+        this.memory.set(eventId, {
+          ...item,
+          status: 'ACK',
+          ackedAt,
+          lastError: undefined,
+        });
+      }
+      return;
+    }
+    const db = await openDatabase();
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    const existing = await requestToPromise(
+      store.get(eventId) as IDBRequest<OutboxItem | undefined>,
+    );
+    if (existing) {
+      store.put({
+        ...existing,
+        status: 'ACK',
+        ackedAt,
+        lastError: undefined,
+      });
+    }
+    await transactionDone(tx);
+    db.close();
+  }
+
+  async pruneAcked(keep: number): Promise<void> {
+    const limit = Math.max(0, Math.floor(keep));
+    if (typeof indexedDB === 'undefined') {
+      await this.pruneMemoryAcked(limit);
+      return;
+    }
+    const db = await openDatabase();
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    const items = await requestToPromise(
+      store.getAll() as IDBRequest<OutboxItem[]>,
+    );
+    const acked = items
+      .filter((item) => item.status === 'ACK')
+      .sort((a, b) => (b.ackedAt ?? b.createdAt) - (a.ackedAt ?? a.createdAt));
+    for (const item of acked.slice(limit)) {
+      store.delete(item.eventId);
     }
     await transactionDone(tx);
     db.close();
@@ -114,5 +189,14 @@ export class IndexedDbOutboxRepo implements OutboxRepository {
     tx.objectStore(STORE).clear();
     await transactionDone(tx);
     db.close();
+  }
+
+  private async pruneMemoryAcked(limit: number): Promise<void> {
+    const acked = [...this.memory.values()]
+      .filter((item) => item.status === 'ACK')
+      .sort((a, b) => (b.ackedAt ?? b.createdAt) - (a.ackedAt ?? a.createdAt));
+    for (const item of acked.slice(limit)) {
+      this.memory.delete(item.eventId);
+    }
   }
 }

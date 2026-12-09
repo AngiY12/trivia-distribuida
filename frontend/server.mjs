@@ -63,6 +63,7 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, {
         'content-type': 'application/json; charset=utf-8',
         'cache-control': 'no-cache',
+        'access-control-allow-origin': '*',
       });
       res.end(JSON.stringify(joinInfo(url.searchParams)));
       return;

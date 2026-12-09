@@ -22,6 +22,12 @@ interface JoinInfoResponse {
 
 const JOIN_HOST_STORAGE_KEY = 'trivia.joinHost';
 
+interface FrontendLocation {
+  host: string;
+  port: string;
+  protocol: string;
+}
+
 function storedJoinHost(): string | null {
   try {
     return localStorage.getItem(JOIN_HOST_STORAGE_KEY);
@@ -30,24 +36,59 @@ function storedJoinHost(): string | null {
   }
 }
 
+function parseFrontendLocation(baseUrl: string): FrontendLocation {
+  try {
+    const parsed = new URL(baseUrl);
+    return {
+      host: parsed.hostname,
+      port:
+        parsed.port ||
+        (parsed.protocol === 'https:' ? '443' : '80'),
+      protocol: parsed.protocol,
+    };
+  } catch {
+    return {
+      host: window.location.hostname,
+      port: window.location.port || (window.location.protocol === 'https:' ? '443' : '80'),
+      protocol: window.location.protocol,
+    };
+  }
+}
+
 export function HostView({ controller, state, onNavigate }: Props) {
+  const activeFrontendUrl = controller.getActiveFrontendUrl();
+  const initialLocation = parseFrontendLocation(activeFrontendUrl);
   const [quizId, setQuizId] = useState('');
   const [joinHost, setJoinHost] = useState(
-    () => storedJoinHost() ?? window.location.hostname,
+    () => storedJoinHost() ?? initialLocation.host,
   );
-  const [joinPort, setJoinPort] = useState(
-    () => window.location.port || '8080',
-  );
+  const [joinPort, setJoinPort] = useState(() => initialLocation.port);
+  const [joinProtocol, setJoinProtocol] = useState(() => initialLocation.protocol);
   const [joinHosts, setJoinHosts] = useState<JoinHostOption[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const { host, session, pendingAction } = state;
 
   useEffect(() => {
     let active = true;
-    fetch('/join-info')
+    const fallback = parseFrontendLocation(activeFrontendUrl);
+
+    const applyFallback = (): void => {
+      if (!active) return;
+      setJoinHosts([]);
+      setJoinHost(fallback.host);
+      setJoinPort(fallback.port);
+      setJoinProtocol(fallback.protocol);
+    };
+
+    fetch(`${activeFrontendUrl}/join-info`)
       .then((response) => (response.ok ? response.json() : null))
       .then((data: JoinInfoResponse | null) => {
-        if (!active || !data) return;
+        if (!active) return;
+        if (!data) {
+          applyFallback();
+          return;
+        }
+
         const options = Array.isArray(data.hosts)
           ? data.hosts.filter((item) => item?.address)
           : [];
@@ -57,17 +98,19 @@ export function HostView({ controller, state, onNavigate }: Props) {
         const preferred =
           stored && options.some((item) => item.address === stored)
             ? stored
-            : data.host ?? window.location.hostname;
+            : data.host ?? fallback.host;
         setJoinHost(preferred);
-        if (data.port) setJoinPort(String(data.port));
+        setJoinPort(String(data.port || fallback.port));
+        setJoinProtocol(fallback.protocol);
       })
       .catch(() => {
-        // Sin endpoint (p. ej. vite dev): se usa el hostname actual.
+        // Si el frontend del nodo activo no responde, se usa su URL conocida.
+        applyFallback();
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [activeFrontendUrl]);
 
   const chooseJoinHost = (address: string): void => {
     setJoinHost(address);
@@ -186,8 +229,8 @@ export function HostView({ controller, state, onNavigate }: Props) {
   if (session?.id) qrParams.set('session', session.id);
   qrParams.set('section', qrSection);
   const portPart = joinPort ? `:${joinPort}` : '';
-  const joinUrl = `${window.location.protocol}//${joinHost}${portPart}/?${qrParams.toString()}`;
-  const qrKey = `${session?.id ?? host.pin}:${qrSection}:${joinHost}`;
+  const joinUrl = `${joinProtocol}//${joinHost}${portPart}/?${qrParams.toString()}`;
+  const qrKey = `${session?.id ?? host.pin}:${qrSection}:${joinHost}:${joinPort}`;
 
   return (
     <>

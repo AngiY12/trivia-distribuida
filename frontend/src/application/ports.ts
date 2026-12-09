@@ -13,6 +13,7 @@ import type {
 export interface NodeEndpoint {
   id: string;
   baseUrl: string;
+  frontendUrl: string;
 }
 
 export interface CreateQuizInput {
@@ -52,13 +53,16 @@ export interface QuizGateway {
   nodeCount(): number;
   nodeIdAt(index: number): string;
   baseUrlAt(index: number): string;
+  frontendUrlAt(index: number): string;
 }
 
 export interface OutboxRepository {
   enqueue(item: OutboxItem): Promise<void>;
   all(): Promise<OutboxItem[]>;
   pending(): Promise<OutboxItem[]>;
+  markAttempt(eventId: string, nodeId: string, error?: string): Promise<void>;
   markAck(eventId: string): Promise<void>;
+  pruneAcked(keep: number): Promise<void>;
   clearAcked(): Promise<void>;
   clear(): Promise<void>;
 }
