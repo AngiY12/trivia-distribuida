@@ -1,8 +1,11 @@
 import { execSync } from 'node:child_process';
 
-const NODE1 = process.env.NODE1_URL ?? 'http://localhost:4001';
-const NODE2 = process.env.NODE2_URL ?? 'http://localhost:4002';
+const NODES = [
+  { name: 'node1', container: 'node1', url: process.env.NODE1_URL ?? 'http://localhost:4001' },
+  { name: 'node2', container: 'node2', url: process.env.NODE2_URL ?? 'http://localhost:4002' },
+];
 const MANAGE_DOCKER = process.env.MANAGE_DOCKER !== 'false';
+const PROMOTION_LIMIT_MS = Number(process.env.PROMOTION_LIMIT_MS ?? 6000);
 
 async function api(baseUrl, path, options = {}) {
   const response = await fetch(`${baseUrl}${path}`, {
@@ -37,16 +40,51 @@ async function waitFor(label, predicate, timeoutMs = 15000) {
   throw new Error(`Timeout esperando: ${label}${lastError ? ` (${lastError.message})` : ''}`);
 }
 
+async function readHealth(node) {
+  try {
+    return await api(node.url, '/health');
+  } catch {
+    return null;
+  }
+}
+
+async function findClusterRoles() {
+  const health = await Promise.all(NODES.map((node) => readHealth(node)));
+  const activeIndex = health.findIndex((item) => item?.role === 'active');
+  const passiveIndex = health.findIndex((item) => item?.role === 'passive');
+  if (activeIndex < 0 || passiveIndex < 0 || activeIndex === passiveIndex) {
+    return null;
+  }
+  return {
+    active: { ...NODES[activeIndex], health: health[activeIndex] },
+    passive: { ...NODES[passiveIndex], health: health[passiveIndex] },
+  };
+}
+
 async function main() {
   console.log('=== CHAOS TEST: failover activo-pasivo de 2 nodos ===\n');
 
-  const health1 = await api(NODE1, '/health');
-  const health2 = await api(NODE2, '/health');
-  console.log(`node1: role=${health1.role} term=${health1.term} seq=${health1.lastSeq}`);
-  console.log(`node2: role=${health2.role} term=${health2.term} seq=${health2.lastSeq}\n`);
+  if (MANAGE_DOCKER) {
+    console.log('Asegurando ambos contenedores…');
+    execSync('docker compose up -d node1 node2', { stdio: 'inherit' });
+  }
+
+  await waitFor(
+    'ambos nodos responden y hay un único activo',
+    async () => findClusterRoles(),
+    20000,
+  );
+
+  const cluster = await findClusterRoles();
+  if (!cluster) throw new Error('No se pudo identificar nodo activo y pasivo');
+
+  const { active, passive } = cluster;
+  console.log(
+    `activo=${active.name} (term=${active.health.term}) pasivo=${passive.name} (term=${passive.health.term})\n`,
+  );
 
   const quiz = (
-    await api(NODE1, '/api/quizzes', {
+    await api(active.url, '/api/quizzes', {
       method: 'POST',
       body: JSON.stringify({
         title: 'Chaos Quiz',
@@ -62,23 +100,23 @@ async function main() {
     })
   ).quiz;
 
-  const session = await api(NODE1, '/api/sessions', {
+  const session = await api(active.url, '/api/sessions', {
     method: 'POST',
     body: JSON.stringify({ quizId: quiz.id }),
   });
-  console.log(`Sesión creada en node1. PIN=${session.pin}`);
+  console.log(`Sesión creada en ${active.name}. PIN=${session.pin}`);
 
-  const player = await api(NODE1, '/api/sessions/join', {
+  const player = await api(active.url, '/api/sessions/join', {
     method: 'POST',
     body: JSON.stringify({ pin: session.pin, name: 'Chaos Tester' }),
   });
 
-  await api(NODE1, `/api/sessions/${session.sessionId}/start`, {
+  await api(active.url, `/api/sessions/${session.sessionId}/start`, {
     method: 'POST',
     body: JSON.stringify({ index: 0 }),
   });
 
-  await api(NODE1, `/api/sessions/${session.sessionId}/answers`, {
+  await api(active.url, `/api/sessions/${session.sessionId}/answers`, {
     method: 'POST',
     body: JSON.stringify({
       playerId: player.playerId,
@@ -89,38 +127,51 @@ async function main() {
     }),
   });
 
-  const before = await api(NODE1, `/api/sessions/${session.sessionId}/resume?since=0`);
-  console.log(`Estado antes del fallo: lastSeq=${before.lastSeq} answers=${before.state.answers.length}`);
+  const before = await api(active.url, `/api/sessions/${session.sessionId}/resume?since=0`);
+  console.log(
+    `Estado antes del fallo: lastSeq=${before.lastSeq} answers=${before.state.answers.length}`,
+  );
 
   console.log('\nEsperando replicación asíncrona al nodo pasivo…');
   await waitFor(
-    'node2 replicó la respuesta',
+    `${passive.name} replicó la respuesta`,
     async () => {
-      const replica = await api(NODE2, `/api/sessions/${session.sessionId}/resume?since=0`);
-      return replica.state.answers.length >= 1 && replica.lastSeq >= before.lastSeq;
+      const replica = await api(
+        passive.url,
+        `/api/sessions/${session.sessionId}/resume?since=0`,
+      );
+      return (
+        replica.state.answers.length >= 1 && replica.lastSeq >= before.lastSeq
+      );
     },
     10000,
   );
 
   if (MANAGE_DOCKER) {
-    console.log('\nDeteniendo node1 (docker compose stop node1)…');
-    execSync('docker compose stop node1', { stdio: 'inherit' });
+    console.log(`\nDeteniendo nodo activo ${active.name} (docker compose stop ${active.container})…`);
+    execSync(`docker compose stop ${active.container}`, { stdio: 'inherit' });
   } else {
-    console.log('\nMANAGE_DOCKER=false: detén node1 manualmente ahora. Esperando…');
+    console.log(
+      `\nMANAGE_DOCKER=false: detén ${active.name} manualmente ahora. Esperando…`,
+    );
   }
 
+  const promotionStartedAt = Date.now();
   const promoted = await waitFor(
-    'node2 se promovió a activo (< 5 s + margen)',
+    `${passive.name} se promovió a activo (< ${PROMOTION_LIMIT_MS / 1000} s)`,
     async () => {
-      const health = await api(NODE2, '/health');
+      const health = await api(passive.url, '/health');
       return health.role === 'active' ? health : false;
     },
-    12000,
+    PROMOTION_LIMIT_MS,
   );
-  console.log(`  node2 role=${promoted.role} term=${promoted.term}`);
+  const promotionMs = Date.now() - promotionStartedAt;
+  console.log(
+    `  ${passive.name} role=${promoted.role} term=${promoted.term} promoción=${promotionMs} ms`,
+  );
 
   const resumed = await api(
-    NODE2,
+    passive.url,
     `/api/sessions/${session.sessionId}/resume?since=${before.lastSeq}`,
   );
   if (resumed.state.answers.length < 1) {
@@ -130,27 +181,31 @@ async function main() {
     throw new Error(`Se esperaba role=active, se obtuvo ${resumed.role}`);
   }
   console.log(
-    `  RESUME_SESSION OK: node2 seq=${resumed.lastSeq} answers=${resumed.state.answers.length} eventosNuevos=${resumed.events.length}`,
+    `  RESUME_SESSION OK: ${passive.name} seq=${resumed.lastSeq} answers=${resumed.state.answers.length} eventosNuevos=${resumed.events.length}`,
   );
 
   if (MANAGE_DOCKER) {
-    console.log('\nReiniciando node1 (docker compose start node1)…');
-    execSync('docker compose start node1', { stdio: 'inherit' });
+    console.log(`\nReiniciando ${active.name} (docker compose start ${active.container})…`);
+    execSync(`docker compose start ${active.container}`, { stdio: 'inherit' });
     await waitFor(
-      'node1 vuelve a estar online',
+      `${active.name} vuelve a estar online`,
       async () => {
-        const health = await api(NODE1, '/health');
+        const health = await api(active.url, '/health');
         return health.status === 'ok' ? health : false;
       },
       15000,
     );
     await sleep(2000);
-    const final1 = await api(NODE1, '/health');
-    const final2 = await api(NODE2, '/health');
-    console.log(`  node1: role=${final1.role} term=${final1.term}`);
-    console.log(`  node2: role=${final2.role} term=${final2.term}`);
-    if (final2.role !== 'active') {
-      throw new Error('node2 debería seguir siendo el líder tras el rejoin');
+    const finalActive = await api(active.url, '/health');
+    const finalPassive = await api(passive.url, '/health');
+    console.log(
+      `  ${active.name}: role=${finalActive.role} term=${finalActive.term}`,
+    );
+    console.log(
+      `  ${passive.name}: role=${finalPassive.role} term=${finalPassive.term}`,
+    );
+    if (finalPassive.role !== 'active') {
+      throw new Error(`${passive.name} debería seguir siendo el líder tras el rejoin`);
     }
   }
 

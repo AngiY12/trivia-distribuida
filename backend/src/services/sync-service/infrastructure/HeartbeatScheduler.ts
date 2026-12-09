@@ -25,7 +25,7 @@ export class HeartbeatScheduler {
     private readonly sync: SyncReplicationPort,
     private readonly store: SyncEventStore,
     private readonly logger: Logger,
-    private readonly intervalMs = 1000,
+    private readonly intervalMs = 500,
   ) {
     this.lastRole = election.role();
   }

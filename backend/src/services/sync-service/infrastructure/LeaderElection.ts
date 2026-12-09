@@ -20,7 +20,7 @@ export class LeaderElection implements ClusterRolePort {
     private readonly id: string,
     initialRole: ClusterRoleDto,
     private readonly now: () => number,
-    private readonly timeoutMs = 5000,
+    private readonly timeoutMs = 3000,
     initialTerm = 0,
   ) {
     this.currentRole = initialRole;

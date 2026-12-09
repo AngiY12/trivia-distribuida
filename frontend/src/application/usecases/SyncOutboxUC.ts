@@ -28,6 +28,7 @@ export class SyncOutboxUC {
     let acked = false;
 
     for (const item of pending) {
+      const nodeId = this.gateway.getActiveNodeId();
       try {
         await this.gateway.submitAnswer({
           sessionId: item.sessionId,
@@ -37,10 +38,13 @@ export class SyncOutboxUC {
           eventId: item.eventId,
           submittedAt: item.submittedAt,
         });
+        await this.outbox.markAttempt(item.eventId, nodeId);
         await this.outbox.markAck(item.eventId);
         acked = true;
         sent += 1;
       } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        await this.outbox.markAttempt(item.eventId, nodeId, message);
         if (isTerminalGatewayError(error)) {
           await this.outbox.markAck(item.eventId);
           acked = true;
@@ -52,7 +56,7 @@ export class SyncOutboxUC {
     }
 
     if (acked) {
-      await this.outbox.clearAcked();
+      await this.outbox.pruneAcked(20);
     }
 
     return { sent, remaining: pending.length - sent };

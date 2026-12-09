@@ -154,7 +154,11 @@ export function App({ controller }: { controller: TriviaAppController }) {
       {!qrMode && (
         <footer className="footer">
           <span>Nodo 1 :4001 / FE :8081 | Nodo 2 :4002 / FE :8082</span>
-          <span>Failover directo cliente→nodo · health 2 s · 3 fallos · timeout P2P 5 s</span>
+          <span>
+            Failover directo cliente→nodo · health{' '}
+            {(runtime.healthCheckIntervalMs / 1000).toFixed(1)} s ·{' '}
+            {runtime.healthFailureThreshold} fallos · timeout P2P 3 s
+          </span>
         </footer>
       )}
     </div>

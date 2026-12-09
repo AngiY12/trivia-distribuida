@@ -75,6 +75,8 @@ export interface ControllerDependencies {
   outbox: OutboxRepository;
   local: LocalStateStore;
   realtime: RealtimeClient;
+  reconnectBaseDelayMs?: number;
+  reconnectMaxDelayMs?: number;
 }
 
 export type StateListener = (state: AppState) => void;
@@ -171,7 +173,7 @@ export class TriviaAppController {
 
     await this.refreshQuizzes();
     try {
-      await this.deps.outbox.clearAcked();
+      await this.deps.outbox.pruneAcked(20);
     } catch {
       // IndexedDB no disponible.
     }
@@ -442,12 +444,24 @@ export class TriviaAppController {
     return this.deps.local.load().failovers;
   }
 
-  getNodes(): Array<{ id: string; baseUrl: string; active: boolean }> {
+  getNodes(): Array<{
+    id: string;
+    baseUrl: string;
+    frontendUrl: string;
+    active: boolean;
+  }> {
     return Array.from({ length: this.deps.gateway.nodeCount() }, (_, index) => ({
       id: this.deps.gateway.nodeIdAt(index),
       baseUrl: this.deps.gateway.baseUrlAt(index),
+      frontendUrl: this.deps.gateway.frontendUrlAt(index),
       active: index === this.deps.gateway.getActiveNodeIndex(),
     }));
+  }
+
+  getActiveFrontendUrl(): string {
+    return this.deps.gateway.frontendUrlAt(
+      this.deps.gateway.getActiveNodeIndex(),
+    );
   }
 
   private async runLeaderAction(
@@ -648,8 +662,13 @@ export class TriviaAppController {
 
   private scheduleRealtimeReconnect(): void {
     if (this.wsReconnectTimer !== null || !this.sessionId()) return;
-    const delay = Math.min(10000, 1000 * 2 ** this.wsReconnectAttempt);
-    this.wsReconnectAttempt = Math.min(this.wsReconnectAttempt + 1, 4);
+    const baseDelayMs = Math.max(100, this.deps.reconnectBaseDelayMs ?? 500);
+    const maxDelayMs = Math.max(
+      baseDelayMs,
+      this.deps.reconnectMaxDelayMs ?? 5000,
+    );
+    const delay = Math.min(maxDelayMs, baseDelayMs * 2 ** this.wsReconnectAttempt);
+    this.wsReconnectAttempt = Math.min(this.wsReconnectAttempt + 1, 6);
     this.wsReconnectTimer = window.setTimeout(() => {
       this.wsReconnectTimer = null;
       this.connectRealtime();

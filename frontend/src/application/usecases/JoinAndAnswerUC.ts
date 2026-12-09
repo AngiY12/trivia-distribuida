@@ -67,13 +67,20 @@ export class JoinAndAnswerUC {
 
     try {
       const result = await this.gateway.submitAnswer({ ...params, eventId, submittedAt });
+      await this.outbox.markAttempt(eventId, this.gateway.getActiveNodeId());
       await this.outbox.markAck(eventId);
-      await this.outbox.clearAcked();
+      await this.outbox.pruneAcked(20);
       return result;
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await this.outbox.markAttempt(
+        eventId,
+        this.gateway.getActiveNodeId(),
+        message,
+      );
       if (isTerminalGatewayError(error)) {
         await this.outbox.markAck(eventId);
-        await this.outbox.clearAcked();
+        await this.outbox.pruneAcked(20);
         throw error;
       }
       return null;

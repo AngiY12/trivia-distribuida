@@ -140,7 +140,11 @@ export interface OutboxItem {
   submittedAt: number;
   status: 'PENDING' | 'ACK';
   createdAt: number;
+  attempts?: number;
+  lastAttemptAt?: number;
+  lastNodeId?: string;
   lastError?: string;
+  ackedAt?: number;
 }
 
 export interface FailoverLogEntry {

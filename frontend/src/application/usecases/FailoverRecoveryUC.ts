@@ -79,8 +79,9 @@ interface NodeProbe {
 }
 
 /**
- * Ciclo de health-check configurable (2 s por defecto) contra el nodo activo.
- * Solo conmuta tras varios fallos consecutivos para tolerar picos de latencia.
+ * Ciclo de health-check configurable (1 s por defecto) contra el nodo activo.
+ * Solo conmuta tras varios fallos consecutivos para tolerar picos de latencia,
+ * salvo que el peer ya se declare activo (ahí la conmutación es segura).
  *
  * Al confirmar una caída:
  *  1. Busca el otro nodo (prefiere uno con rol activo).
@@ -413,6 +414,24 @@ export class FailoverRecoveryUC {
       healthFailures: this.healthFailures,
       lastHealthError: reason,
     });
+
+    // Si el peer ya se promovió, no tiene sentido esperar al umbral completo:
+    // conmutar hacia un nodo que se declara activo es seguro y acelera el
+    // failover sin reaccionar a un simple pico de latencia del nodo actual.
+    const activePeer = await this.findActiveNode(
+      this.nodeOrder(this.gateway.getActiveNodeIndex()),
+    );
+    if (activePeer) {
+      this.handlers?.onHealthWarning?.(
+        `${activePeer.health.nodeId} ya está activo; conmutando sin esperar más fallos`,
+      );
+      await this.switchTo(
+        activePeer.index,
+        activePeer.health,
+        `Health-check: ${reason}; ${activePeer.health.nodeId} ya estaba activo`,
+      );
+      return;
+    }
 
     if (this.healthFailures < this.failureThreshold) {
       this.handlers?.onHealthWarning?.(

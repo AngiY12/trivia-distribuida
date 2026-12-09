@@ -12,7 +12,7 @@ Arquitectura: **Hexagonal / Clean Architecture** en backend y frontend.
                     ┌──────────────────────────────────────────┐
                     │  Smart Client SPA (React + Vite)         │
                     │  localStorage + IndexedDB outbox         │
-                    │  Health 2 s · 3 fallos · Failover directo│
+                    │  Health 1 s · 3 fallos · Failover directo│
                     └───────────────┬───────────────┬──────────┘
                                     │ HTTP / WS     │ HTTP / WS
                           (sin proxy, cliente elige nodo)
@@ -23,8 +23,8 @@ Arquitectura: **Hexagonal / Clean Architecture** en backend y frontend.
                     │ SQLite WAL        │P2P│ SQLite WAL        │
                     │ Event log + snaps │   │ Event log + snaps │
                     └───────────────────┘   └───────────────────┘
-                             Heartbeat P2P cada 1000 ms
-                             Timeout de líder 5 s
+                             Heartbeat P2P cada 500 ms
+                             Timeout de líder 3 s
 ```
 
 - **Node1** arranca como `active`; **Node2** como `passive` (configurable por `ROLE`).
@@ -75,10 +75,10 @@ Arquitectura: **Hexagonal / Clean Architecture** en backend y frontend.
 ### Infraestructura
 - SQLite por nodo en **WAL** (`PRAGMA journal_mode = WAL;`), tablas de quizzes, **event log por `seq`** y **snapshots**.
 - HTTP REST + WebSocket en cada nodo.
-- Canal P2P con **heartbeat cada 1000 ms** `{ nodeId, role, term, lastSeq }`.
-- **Promoción automática a líder tras 5 s sin latidos exitosos** y desempate determinista anti split-brain (mayor término; a igual término gana el `nodeId` menor).
+- Canal P2P con **heartbeat cada 500 ms** `{ nodeId, role, term, lastSeq }`.
+- **Promoción automática a líder tras 3 s sin latidos exitosos** y desempate determinista anti split-brain (mayor término; a igual término gana el `nodeId` menor).
 - Smart Client con persistencia `localStorage` + `IndexedDB` (`sessionId`, `matchId`, `playerId`, `lastReceivedSeq`, outbox `PENDING | ACK`).
-- **Health-check cada 2 s con 3 fallos consecutivos** antes de conmutar, para tolerar picos de latencia/carga; **failover transparente** con `RESUME_SESSION(lastReceivedSeq)`.
+- **Health-check cada 1 s con 3 fallos consecutivos** antes de conmutar, para tolerar picos de latencia/carga; **failover transparente** con `RESUME_SESSION(lastReceivedSeq)`.
 - `docker-compose.yml` levanta Node1 y Node2 de forma independiente.
 
 ---
@@ -89,7 +89,7 @@ Arquitectura: **Hexagonal / Clean Architecture** en backend y frontend.
 2. Cada escritura se persiste localmente y se publica por WebSocket.
 3. El líder replica al pasivo de forma asíncrona (`POST /p2p/events`) con reintentos en cada heartbeat.
 4. El pasivo aplica eventos contiguos; si detecta un gap, se re-sincroniza.
-5. Cada nodo envía un heartbeat cada 1000 ms; si un pasivo pasa 5 s sin latidos exitosos, se promueve (`term + 1`).
+5. Cada nodo envía un heartbeat cada 500 ms; si un pasivo pasa 3 s sin latidos exitosos, se promueve (`term + 1`).
 6. En split-brain, el log del líder con mayor término es autoritativo. El nodo degradado a pasivo **fusiona sus eventos divergentes** (`POST /p2p/merge`, re-secuenciación) y luego adopta el log del líder.
 7. El cliente envía `RESUME_SESSION(sessionId, lastReceivedSeq)` al nodo nuevo y aplica los eventos que faltan; el outbox reintenta respuestas `PENDING`.
 
@@ -130,7 +130,7 @@ curl http://localhost:4001/api/cluster
 `INICIAR_TODO.bat` detecta todas las IPv4 LAN reales y descarta interfaces virtuales
 (Docker, WSL, Hyper-V, vEthernet, bridges, loopback y APIPA `169.254.x.x`). Si hay
 varias IPs válidas, muestra un selector antes de arrancar. La lista también se publica
-en `/join-info` y la vista **Host** permite cambiar la IP del QR en vivo con el selector
+en `/join-info` del **frontend del nodo activo**; así el QR y el enlace de ingreso siguen funcionando tras un failover. La vista **Host** permite cambiar la IP del QR en vivo con el selector
 **IP LAN para el QR**.
 
 Si la detección no es correcta, define la IP y la lista manualmente:
@@ -158,7 +158,7 @@ PC 2 (`192.168.1.11`), peer en PC 1 (`192.168.1.10`):
 INICIAR_TODO.bat 2 192.168.1.10
 ```
 
-El script configura `PEER_URL`, `VITE_NODE1_URL`, `VITE_NODE2_URL` y `JOIN_HOST` con
+El script configura `PEER_URL`, `VITE_NODE1_URL`, `VITE_NODE2_URL`, `VITE_NODE1_FRONTEND_URL`, `VITE_NODE2_FRONTEND_URL` y `JOIN_HOST` con
 esas IPs. Abre el frontend de PC 1 en `http://192.168.1.10:8081` o el de PC 2 en
 `http://192.168.1.11:8082`.
 
@@ -179,8 +179,8 @@ Invoke-RestMethod http://192.168.1.11:4002/health | ConvertTo-Json
 Invoke-RestMethod http://192.168.1.10:4001/health | ConvertTo-Json
 ```
 
-El Smart Client tolera picos de red: consulta `/health` cada 2 s y solo conmuta tras
-3 fallos consecutivos. El backend mantiene el pasivo sin promover durante 5 s sin
+El Smart Client tolera picos de red: consulta `/health` cada 1 s y solo conmuta tras
+3 fallos consecutivos; si el peer ya se declara activo, conmuta en el siguiente check. El backend mantiene el pasivo sin promover durante 3 s sin
 latidos P2P. Los motivos quedan registrados en **Diagnóstico → Logs** como
 `timeout de health-check`, `error de red`, `WebSocket` o `Manual`.
 
@@ -244,10 +244,10 @@ o servir el build:
 node frontend/server.mjs     # http://localhost:8080
 ```
 
-Variables del frontend (build): `VITE_NODE1_URL`, `VITE_NODE2_URL` (por defecto
+Variables del frontend (build): `VITE_NODE1_URL`, `VITE_NODE2_URL`, `VITE_NODE1_FRONTEND_URL`, `VITE_NODE2_FRONTEND_URL` (por defecto
 `http://localhost:4001` y `http://localhost:4002`). Tolerancia de salud:
-`VITE_HEALTH_CHECK_INTERVAL_MS=2000`, `VITE_HEALTH_CHECK_TIMEOUT_MS=2500`,
-`VITE_FAILOVER_FAILURE_THRESHOLD=3`, `VITE_REQUEST_TIMEOUT_MS=4000`.
+`VITE_HEALTH_CHECK_INTERVAL_MS=1000`, `VITE_HEALTH_CHECK_TIMEOUT_MS=1200`,
+`VITE_FAILOVER_FAILURE_THRESHOLD=3`, `VITE_REQUEST_TIMEOUT_MS=4000`; reconexión WS `VITE_WS_RECONNECT_BASE_MS=500` / `VITE_WS_RECONNECT_MAX_MS=5000`.
 
 ---
 
@@ -282,12 +282,12 @@ npm run chaos
 ```
 
 El script:
-1. Crea sesión y registra una respuesta en Node1.
+1. Detecta el nodo activo y crea la sesión/respuesta allí.
 2. Espera la replicación al pasivo.
-3. Ejecuta `docker compose stop node1`.
-4. Espera la promoción de Node2 (≤ 5 s + margen).
-5. Ejecuta `RESUME_SESSION(lastReceivedSeq)` contra Node2 y comprueba que la respuesta sobrevivió.
-6. Reinicia Node1 con `docker compose start node1` y verifica que Node2 sigue siendo el líder.
+3. Detiene el contenedor del nodo activo (`docker compose stop nodeX`).
+4. Espera la promoción del pasivo (~3-4 s + margen de 6 s).
+5. Ejecuta `RESUME_SESSION(lastReceivedSeq)` contra el nodo promovido y comprueba que la respuesta sobrevivió.
+6. Reinicia el nodo detenido y verifica que el nodo promovido sigue siendo el líder.
 
 Para no gestionar Docker desde el script:
 

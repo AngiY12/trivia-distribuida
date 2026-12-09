@@ -15,7 +15,9 @@
     "dev:frontend": "npm run dev --workspace @trivia/frontend",
     "docker:up": "docker compose up -d --build --remove-orphans",
     "docker:down": "docker compose down --remove-orphans",
+    "test:config": "node scripts/config-test.mjs",
     "test:domain": "node scripts/domain-test.mjs",
+    "test:urls": "node scripts/url-test.mjs",
     "smoke": "node scripts/smoke.mjs",
     "chaos": "node scripts/chaos-test.mjs"
   }

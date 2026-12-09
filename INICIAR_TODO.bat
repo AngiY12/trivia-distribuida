@@ -90,8 +90,8 @@ echo   Nodo 1  Frontend http://localhost:8081   API/WS http://localhost:4001
 echo   Nodo 2  Frontend http://localhost:8082   API/WS http://localhost:4002
 echo   Cada contenedor incluye backend + frontend + SQLite WAL local.
 echo   QR      IP LAN publicada: !JOIN_HOST!
-echo   Smart Client: health-check 2 s; failover tras 3 fallos
-echo   P2P: heartbeat 1 s; timeout 5 s
+echo   Smart Client: health-check 1 s; failover tras 3 fallos
+echo   P2P: heartbeat 0.5 s; timeout 3 s
 echo.
 echo   Si la IP del QR no es correcta, cierra esta ventana y ejecuta:
 echo     set JOIN_HOST=192.168.x.x
@@ -136,6 +136,8 @@ if "!NODE_ARG!"=="1" (
   set "FRONTEND_PORT=8081"
   set "VITE_NODE1_URL=http://!JOIN_HOST!:4001"
   set "VITE_NODE2_URL=http://!PEER_IP!:4002"
+  set "VITE_NODE1_FRONTEND_URL=http://!JOIN_HOST!:8081"
+  set "VITE_NODE2_FRONTEND_URL=http://!PEER_IP!:8082"
   set "NODE1_PEER_URL=http://!PEER_IP!:4002"
   set "NODE2_PEER_URL="
 ) else (
@@ -146,6 +148,8 @@ if "!NODE_ARG!"=="1" (
   set "FRONTEND_PORT=8082"
   set "VITE_NODE1_URL=http://!PEER_IP!:4001"
   set "VITE_NODE2_URL=http://!JOIN_HOST!:4002"
+  set "VITE_NODE1_FRONTEND_URL=http://!PEER_IP!:8081"
+  set "VITE_NODE2_FRONTEND_URL=http://!JOIN_HOST!:8082"
   set "NODE2_PEER_URL=http://!PEER_IP!:4001"
   set "NODE1_PEER_URL="
 )
@@ -172,8 +176,8 @@ echo   API/WS local:  !LOCAL_API!
 echo   Peer P2P:      !PEER_URL!
 echo   Frontend:      http://localhost:!FRONTEND_PORT!
 echo   QR             IP LAN publicada: !JOIN_HOST!
-echo   Smart Client:  health-check 2 s; failover tras 3 fallos
-echo   P2P:           heartbeat 1 s; timeout 5 s
+echo   Smart Client:  health-check 1 s; failover tras 3 fallos
+echo   P2P:           heartbeat 0.5 s; timeout 3 s
 echo.
 echo Recuerda permitir en el Firewall de Windows entrantes TCP 4001, 4002,
 echo 8081 y 8082 en ambas PCs.
