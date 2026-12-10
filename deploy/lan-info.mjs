@@ -2,15 +2,15 @@ import { networkInterfaces } from 'node:os';
 import { pathToFileURL } from 'node:url';
 
 const VIRTUAL_INTERFACE =
-  /vEthernet|vethernet|hyper-v|hyperv|wsl|docker|vmware|virtualbox|vbox|virtual adapter|wi-fi direct|loopback|pseudo|isatap|teredo|vpn|tailscale|zerotier|hamachi|openvpn|wireguard|tap-windows|npcap|bluetooth|network bridge|default switch|local area connection\*/i;
+  /vEthernet|vethernet|hyper-v|hyperv|wsl|docker|vmware|virtualbox|vbox|virtual adapter|wi-fi direct|loopback|pseudo|isatap|teredo|vpn|tailscale|zerotier|hamachi|openvpn|wireguard|tap-windows|npcap|bluetooth|network bridge|default switch|local area connection\*|^br-|^veth|^virbr|^podman|^cni|^flannel|^cali/i;
 
 const APIPA = /^169\.254\./;
 const LOOPBACK = /^127\./;
 
 function scoreInterface(interfaceName, address) {
   let score = 0;
-  if (/Wi-?Fi|Wireless|WLAN/i.test(interfaceName)) score += 8;
-  else if (/Ethernet|LAN/i.test(interfaceName)) score += 6;
+  if (/Wi-?Fi|Wireless|WLAN|^wl/i.test(interfaceName)) score += 8;
+  else if (/Ethernet|LAN|^en|^eth/i.test(interfaceName)) score += 6;
 
   if (address.startsWith('192.168.')) score += 4;
   else if (address.startsWith('10.')) score += 3;

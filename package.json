@@ -13,7 +13,7 @@
     "typecheck": "npm run typecheck --workspace @trivia/backend && npm run typecheck --workspace @trivia/frontend",
     "dev:backend": "npm run dev --workspace @trivia/backend",
     "dev:frontend": "npm run dev --workspace @trivia/frontend",
-    "docker:up": "docker compose up -d --build --remove-orphans",
+    "docker:up": "node scripts/docker-up.mjs",
     "docker:down": "docker compose down --remove-orphans",
     "test:config": "node scripts/config-test.mjs",
     "test:domain": "node scripts/domain-test.mjs",

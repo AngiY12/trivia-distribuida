@@ -28,9 +28,29 @@ interface FrontendLocation {
   protocol: string;
 }
 
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  return (
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
+    normalized === '::1' ||
+    normalized === '[::1]' ||
+    normalized === '0.0.0.0'
+  );
+}
+
+function sanitizeJoinHost(value: string): string {
+  return value
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '');
+}
+
 function storedJoinHost(): string | null {
   try {
-    return localStorage.getItem(JOIN_HOST_STORAGE_KEY);
+    const value = localStorage.getItem(JOIN_HOST_STORAGE_KEY);
+    return value ? sanitizeJoinHost(value) || null : null;
   } catch {
     return null;
   }
@@ -65,6 +85,9 @@ export function HostView({ controller, state, onNavigate }: Props) {
   const [joinPort, setJoinPort] = useState(() => initialLocation.port);
   const [joinProtocol, setJoinProtocol] = useState(() => initialLocation.protocol);
   const [joinHosts, setJoinHosts] = useState<JoinHostOption[]>([]);
+  const [customHostInput, setCustomHostInput] = useState(
+    () => storedJoinHost() ?? (isLoopbackHost(initialLocation.host) ? '' : initialLocation.host),
+  );
   const [now, setNow] = useState(() => Date.now());
   const { host, session, pendingAction } = state;
 
@@ -90,16 +113,21 @@ export function HostView({ controller, state, onNavigate }: Props) {
         }
 
         const options = Array.isArray(data.hosts)
-          ? data.hosts.filter((item) => item?.address)
+          ? data.hosts.filter((item) => item?.address && !isLoopbackHost(item.address))
           : [];
         setJoinHosts(options);
 
         const stored = storedJoinHost();
+        const serverHost = data.host && !isLoopbackHost(data.host) ? data.host : null;
+        const browserHost = !isLoopbackHost(fallback.host) ? fallback.host : null;
         const preferred =
-          stored && options.some((item) => item.address === stored)
-            ? stored
-            : data.host ?? fallback.host;
+          (stored && !isLoopbackHost(stored) ? stored : null) ??
+          serverHost ??
+          browserHost ??
+          data.host ??
+          fallback.host;
         setJoinHost(preferred);
+        setCustomHostInput(isLoopbackHost(preferred) ? '' : preferred);
         setJoinPort(String(data.port || fallback.port));
         setJoinProtocol(fallback.protocol);
       })
@@ -113,9 +141,12 @@ export function HostView({ controller, state, onNavigate }: Props) {
   }, [activeFrontendUrl]);
 
   const chooseJoinHost = (address: string): void => {
-    setJoinHost(address);
+    const cleaned = sanitizeJoinHost(address);
+    if (!cleaned) return;
+    setJoinHost(cleaned);
+    setCustomHostInput(isLoopbackHost(cleaned) ? '' : cleaned);
     try {
-      localStorage.setItem(JOIN_HOST_STORAGE_KEY, address);
+      localStorage.setItem(JOIN_HOST_STORAGE_KEY, cleaned);
     } catch {
       // localStorage no disponible.
     }
@@ -258,7 +289,7 @@ export function HostView({ controller, state, onNavigate }: Props) {
         <p className="muted qr-caption">
           Escanea desde un celular en la misma red Wi-Fi · QR {qrSection}
         </p>
-        {joinHosts.length > 1 && (
+        {joinHosts.length > 1 ? (
           <label className="join-host-picker">
             <span className="label">IP LAN para el QR</span>
             <select
@@ -273,6 +304,33 @@ export function HostView({ controller, state, onNavigate }: Props) {
               ))}
             </select>
           </label>
+        ) : (
+          <form
+            className="join-host-picker"
+            onSubmit={(event) => {
+              event.preventDefault();
+              chooseJoinHost(customHostInput);
+            }}
+          >
+            <span className="label">IP LAN para el QR</span>
+            <div className="row">
+              <input
+                type="text"
+                placeholder="Ej: 192.168.1.50"
+                value={customHostInput}
+                onChange={(event) => setCustomHostInput(event.target.value)}
+              />
+              <button type="submit" className="ghost small">
+                Aplicar
+              </button>
+            </div>
+            {isLoopbackHost(joinHost) && (
+              <p className="muted qr-caption">
+                El QR apunta a {joinHost}. Ingresa tu IP LAN o inicia con{' '}
+                <span className="mono">npm run docker:up</span> para escanear desde un celular.
+              </p>
+            )}
+          </form>
         )}
         <p className="mono qr-url">{joinUrl}</p>
         <a className="qr-link" href={joinUrl} target="_blank" rel="noreferrer">
